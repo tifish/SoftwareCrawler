@@ -855,6 +855,10 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 {
                     beginDownloadResult = BeginDownloadResult.Downloaded;
                     targetFilePath = oldFile;
+                    // The bytes did not change. Stamping a drifted Last-Modified
+                    // onto the file would be a write for a file we just decided
+                    // not to touch.
+                    downloadFileTime = null;
                     item.IsCancelled = true;
                     return;
                 }
@@ -1623,7 +1627,7 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
         return false;
     }
 
-    private static Task<bool> CopyFileIfChanged(
+    internal static Task<bool> CopyFileIfChanged(
         string sourceFile,
         string targetFile,
         bool move = false
@@ -1636,14 +1640,25 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             var sourceFileInfo = new FileInfo(sourceFile);
             var targetFileInfo = new FileInfo(targetFile);
 
-            // Ignore same file.
+            // Same number of bytes is the same file. A timestamp that drifted
+            // on a share is not a new version, and rewriting a multi-gigabyte
+            // installer fails the item when something else has it open. Zero
+            // length has no size to trust, so the timestamp still decides,
+            // matching IsSameDownload.
             if (targetFileInfo.Exists)
             {
-                if (
+                if (sourceFileInfo.Length > 0)
+                {
+                    if (sourceFileInfo.Length == targetFileInfo.Length)
+                        return false;
+                }
+                else if (
                     sourceFileInfo.Length == targetFileInfo.Length
                     && sourceFileInfo.LastWriteTime == targetFileInfo.LastWriteTime
                 )
+                {
                     return false;
+                }
             }
 
             // Copy / move sourceFile to targetFile.
