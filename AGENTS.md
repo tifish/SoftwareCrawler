@@ -29,6 +29,7 @@
     - Use netcoredbg on the Debug build to set breakpoints, step, and inspect variables; feed it a command script via stdin, and drive the program to the breakpoint through the Debug MCP interface.
     - Use dotnet-dump to analyze hangs and crashes.
     - Only attach to the current worktree's process, run the session with a timeout, and always detach when done.
+- Commit and push every finished change right away (`git pull --rebase`, then `git push`); never leave the working tree dirty at the end of a task. Split unrelated changes into separate commits.
 - Always use rebase and fast-forward for Git, never merge.
 - Use English for commit messages, keeping them to a brief sentence or two stating the purpose without elaborating on implementation details.
 - Do not copy runtime files from the source directory; keep and version-control them directly under the bin directory.
