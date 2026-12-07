@@ -14,7 +14,7 @@ public sealed record AutoFixOutcome(bool Launched, string Message);
 
 /// <summary>
 /// Hands the failures of an automatic round to a coding agent CLI (Claude Code,
-/// Codex, Grok Build — <see cref="AppSettings.AutoFixAgent"/>), which diagnoses
+/// Codex, Grok Build TUI, Antigravity CLI — <see cref="AppSettings.AutoFixAgent"/>), which diagnoses
 /// them, fixes the recipe or the code, pushes, and restarts the client.
 ///
 /// The agent outlives this process on purpose. Its test loop rebuilds the client,
@@ -211,10 +211,11 @@ public static class AutoFixService
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            // A client started from inside an agent session inherits its markers, and
-            // Claude Code refuses to start when it thinks it is nested in itself.
-            foreach (var name in InheritedAgentVariables)
-                startInfo.Environment.Remove(name);
+            // A client started from inside an agent session inherits its markers:
+            // Claude Code refuses to start when it thinks it is nested in itself, and
+            // an Antigravity host passes session/profile variables that would hijack a
+            // child agy process.
+            StripInheritedAgentVariables(startInfo.Environment);
 
             var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("cmd.exe did not start");
@@ -263,6 +264,39 @@ public static class AutoFixService
         "CODEX_SANDBOX",
         "CODEX_SANDBOX_NETWORK_DISABLED",
     ];
+
+    private static readonly string[] InheritedAgentVariablePrefixes =
+    [
+        "ANTIGRAVITY_",
+        "AGY_",
+    ];
+
+    private static void StripInheritedAgentVariables(IDictionary<string, string?> environment)
+    {
+        var hasAntigravityHostProfile = environment.Keys.Any(key =>
+            string.Equals(key, "ANTIGRAVITY_APP_DATA_DIR", StringComparison.OrdinalIgnoreCase)
+        );
+
+        foreach (var name in InheritedAgentVariables)
+            environment.Remove(name);
+
+        foreach (
+            var key in environment
+                .Keys.Where(key =>
+                    InheritedAgentVariablePrefixes.Any(prefix =>
+                        key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    )
+                    || (
+                        hasAntigravityHostProfile
+                        && string.Equals(key, "GEMINI_HOME", StringComparison.OrdinalIgnoreCase)
+                    )
+                )
+                .ToList()
+        )
+        {
+            environment.Remove(key);
+        }
+    }
 
     /// <summary>How long briefs and transcripts are kept: long enough to look back on a month of fixes.</summary>
     private static readonly TimeSpan SessionFileRetention = TimeSpan.FromDays(30);

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "sc-debug": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        ".\\bin\\SoftwareCrawlerMcp.exe"
+      ],
+      "cwd": "."
+    }
+  }
+}

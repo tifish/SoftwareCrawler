@@ -61,6 +61,7 @@ public class AutoFixPlannerTests
     [InlineData(AutoFixAgent.ClaudeCode, "claude -p --dangerously-skip-permissions", @"--mcp-config ""D:\Repo\.mcp.json""", @"< ""D:\Logs\p.md""")]
     [InlineData(AutoFixAgent.Codex, "codex exec --dangerously-bypass-approvals-and-sandbox", @"mcp_servers.sc-debug.command='D:\Repo\bin\SoftwareCrawlerMcp.exe'", @"- < ""D:\Logs\p.md""")]
     [InlineData(AutoFixAgent.GrokBuild, "grok --always-approve", @"--cwd ""D:\Repo""", @"--prompt-file ""D:\Logs\p.md""")]
+    [InlineData(AutoFixAgent.Antigravity, "agy --dangerously-skip-permissions --disable-slash-commands", @"--add-dir ""D:\Logs""", @"-p ""Read and follow the instructions in D:\Logs\p.md.""")]
     public void EachAgentRunsUnattendedOnTheBrief(
         AutoFixAgent agent,
         string start,
@@ -73,6 +74,15 @@ public class AutoFixPlannerTests
         Assert.StartsWith(start, command);
         Assert.Contains(mcpOrFolder, command);
         Assert.Contains(prompt, command);
+    }
+
+    [Fact]
+    public void AntigravityOmitsAddDirWhenPromptHasNoFolder()
+    {
+        var command = AutoFixPlanner.BuildAgentCommand(AutoFixAgent.Antigravity, "p.md", @"D:\Repo");
+
+        Assert.DoesNotContain("--add-dir", command);
+        Assert.Contains(@"-p ""Read and follow the instructions in p.md.""", command);
     }
 
     [Fact]

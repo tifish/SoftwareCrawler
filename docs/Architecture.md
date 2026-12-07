@@ -183,16 +183,17 @@ flowchart TD
 | --- | --- | --- |
 | Claude Code | `claude -p --dangerously-skip-permissions --mcp-config <repo>\.mcp.json < prompt` | 显式传 `.mcp.json`：print 模式不会停下来问"要不要信任项目里的 server" |
 | Codex CLI | `codex exec --dangerously-bypass-approvals-and-sandbox -C <repo> -c "mcp_servers.sc-debug.command='…'" - < prompt` | Codex 只读自己的 `config.toml`，所以在命令行上临时注册 |
-| Grok Build | `grok --always-approve --cwd <repo> --prompt-file prompt` | 自己会读项目的 `.mcp.json` |
+| Grok Build TUI | `grok --always-approve --cwd <repo> --prompt-file prompt` | 自己会读项目的 `.mcp.json` |
+| Antigravity CLI | `agy --dangerously-skip-permissions --disable-slash-commands --add-dir <dir> -p "Read and follow the instructions in <prompt>."` | 自己会读项目的 `.agents/mcp_config.json` |
 
-三者都是全权限无人值守——没人批准每一步，而且这趟活以 push 收尾。工作目录是设置里的 `AutoFixRepository`，留空则取本副本所在的 checkout（Debug 构建就是这种情况），不是 git checkout 就不启动。
+四者都是全权限无人值守——没人批准每一步，而且这趟活以 push 收尾。工作目录是设置里的 `AutoFixRepository`，留空则取本副本所在的 checkout（Debug 构建就是这种情况），不是 git checkout 就不启动。
 
 **agent 必须活得过客户端**，这条决定了启动方式：它的测试回路要重建客户端，也就是杀掉启动它的那个实例，最后一步还要再重启一次。所以：
 
 - 经 `cmd.exe /c "… > transcript 2>&1"` 启动，输出写文件而不是接管道——管道的读端在客户端里，客户端一死 agent 写输出就会出错。
 - 正在跑的会话（pid + 进程启动时间，防 pid 复用）记在本机目录的 `AutoFixState.<instance id>.json`。按实例 id 分文件，因为所有 worktree 共用本机目录、各有各的 agent；被重启的客户端从同一目录起来、id 相同，读到它就知道 agent 还在干活。这个文件从没在别处放过，不需要登记进 `MachineDataMigration`。
 - 启动它的那个实例监听 `Exited` 记下退出码；别的实例在门禁检查时发现进程没了才收尾。
-- 剥掉 `CLAUDECODE` 等环境变量：从 agent 会话里起的客户端会继承它们，Claude Code 看到会以为自己被嵌套而拒绝启动。
+- 剥掉 `CLAUDECODE`、`ANTIGRAVITY_*`、`AGY_*` 等环境变量：从 agent 会话里起的客户端会继承它们，Claude Code 看到会以为自己被嵌套而拒绝启动，Antigravity 宿主传入的会话/配置路径变量也会干扰子 `agy` 进程。
 
 **重启客户端走 `bin/RestartClient.ps1`**：按可执行路径只停本目录那个实例、可选 `-Configuration` 重建（只有客户端就跑在仓库自己的 `bin` 里时才带——安装版靠自动更新拿代码）、再用 `Win32_Process.Create` 以 `--tray` 启动。经 WMI 创建，新进程的父进程是 `WmiPrvSE`，不在 agent 的进程树里：有的 CLI 退出时会清理自己的整棵树，直接 `start` 起来的客户端会被一起带走。构建失败也照样启动旧版本，客户端停着会漏掉每一轮。
 

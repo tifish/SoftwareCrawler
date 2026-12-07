@@ -22,6 +22,7 @@ public enum AutoFixAgent
     ClaudeCode,
     Codex,
     GrokBuild,
+    Antigravity,
 }
 
 /// <summary>

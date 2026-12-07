@@ -49,6 +49,7 @@ public partial class SettingsForm : Form
         new(AutoFixPlanner.DisplayName(AutoFixAgent.ClaudeCode), AutoFixAgent.ClaudeCode),
         new(AutoFixPlanner.DisplayName(AutoFixAgent.Codex), AutoFixAgent.Codex),
         new(AutoFixPlanner.DisplayName(AutoFixAgent.GrokBuild), AutoFixAgent.GrokBuild),
+        new(AutoFixPlanner.DisplayName(AutoFixAgent.Antigravity), AutoFixAgent.Antigravity),
     ];
 
     public SettingsForm()

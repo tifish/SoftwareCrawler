@@ -1336,7 +1336,7 @@ internal static class DebugMcpServer
         var agentName = args["agent"]?.GetValue<string>();
         if (!string.IsNullOrWhiteSpace(agentName) && !Enum.TryParse(agentName, true, out agent))
             return ToolText(
-                $"Unknown agent '{agentName}'. Use ClaudeCode, Codex or GrokBuild.",
+                $"Unknown agent '{agentName}'. Use ClaudeCode, Codex, GrokBuild or Antigravity.",
                 isError: true
             );
 

@@ -82,11 +82,26 @@ public static class AutoFixPlanner
             AutoFixAgent.Codex =>
                 $"codex exec --dangerously-bypass-approvals-and-sandbox -C \"{repositoryRoot}\" "
                     + $"-c \"mcp_servers.sc-debug.command='{mcpAdapter}'\" - < \"{promptPath}\"",
-            // Grok Build picks up the project's .mcp.json on its own.
+            // Grok Build TUI picks up the project's .mcp.json on its own.
             AutoFixAgent.GrokBuild =>
                 $"grok --always-approve --cwd \"{repositoryRoot}\" --prompt-file \"{promptPath}\"",
+            // Antigravity CLI loads workspace MCP servers from .agents/mcp_config.json
+            // and expects the prompt as a -p string argument rather than stdin.
+            // Adding the brief's folder lets the agent read it even when the client runs
+            // from an installed copy outside the repository.
+            AutoFixAgent.Antigravity => BuildAntigravityCommand(promptPath),
             _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "No agent selected"),
         };
+    }
+
+    private static string BuildAntigravityCommand(string promptPath)
+    {
+        var promptFolder = Path.GetDirectoryName(promptPath);
+        var addDir = string.IsNullOrEmpty(promptFolder)
+            ? ""
+            : $" --add-dir \"{(promptFolder.EndsWith('\\') ? promptFolder + "\\" : promptFolder)}\"";
+        return $"agy --dangerously-skip-permissions --disable-slash-commands{addDir} "
+            + $"-p \"Read and follow the instructions in {promptPath}.\"";
     }
 
     public static string DisplayName(AutoFixAgent agent) =>
@@ -94,7 +109,8 @@ public static class AutoFixPlanner
         {
             AutoFixAgent.ClaudeCode => "Claude Code",
             AutoFixAgent.Codex => "Codex CLI",
-            AutoFixAgent.GrokBuild => "Grok Build",
+            AutoFixAgent.GrokBuild => "Grok Build TUI",
+            AutoFixAgent.Antigravity => "Antigravity CLI",
             _ => "None",
         };
 

@@ -267,7 +267,7 @@ public static class DebugMcpContract
             ),
             Tool(
                 "auto_fix",
-                "Inspect and drive the coding agent (Claude Code, Codex or Grok Build, chosen in Settings) that "
+                "Inspect and drive the coding agent (Claude Code, Codex, Grok Build TUI or Antigravity CLI, chosen in Settings) that "
                     + "a failed scheduled round is handed to: it diagnoses and fixes the failures, pushes, and "
                     + "restarts the client. status reports the setting, the repository it works in, the running "
                     + "or last session with the tail of its transcript, and which items are on the 24-hour "
@@ -290,7 +290,7 @@ public static class DebugMcpContract
                     ),
                     ["agent"] = Prop(
                         "string",
-                        "preview/run: ClaudeCode, Codex or GrokBuild instead of the configured agent."
+                        "preview/run: ClaudeCode, Codex, GrokBuild or Antigravity instead of the configured agent."
                     ),
                     ["prompt"] = Prop("string", "run/dispatch_timeouts: text that replaces the generated brief."),
                     ["lines"] = Prop("integer", "status: transcript lines to include, 0-500 (default 30)."),

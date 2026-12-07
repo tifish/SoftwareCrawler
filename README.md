@@ -40,7 +40,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/tifish/SoftwareCrawler/
 
 ## 失败自动修复
 
-设置窗口的 "Fix failed rounds with" 可以选 Claude Code、Codex CLI 或 Grok Build（默认关闭）。选了之后，定时轮次里有项下载失败时，程序会在后台启动这个 agent：它读日志、用 Debug MCP 排查，修好配方或代码并验证，提交后 `git pull --rebase` 再 `git push`，最后用 `bin\RestartClient.ps1` 重启客户端。
+设置窗口的 "Fix failed rounds with" 可以选 Claude Code、Codex CLI、Grok Build TUI 或 Antigravity CLI（默认关闭）。选了之后，定时轮次里有项下载失败时，程序会在后台启动这个 agent：它读日志、用 Debug MCP 排查，修好配方或代码并验证，提交后 `git pull --rebase` 再 `git push`，最后用 `bin\RestartClient.ps1` 重启客户端。
 
 - 需要一个 git checkout 作为工作目录："Repository to fix in" 留空时用程序自己所在的仓库（从仓库 `bin` 里跑 Debug 版就是这种情况），否则填一个。对应的 CLI 要已安装并登录，并且能直接 push。
 - agent 以全权限无人值守运行（`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox` / `--always-approve`），开启前请确认你接受这一点。
