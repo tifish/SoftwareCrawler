@@ -47,11 +47,6 @@ Plastic SCM Server	https://www.plasticscm.com/download		//a[contains(@href, 'win
 Plastic SCM Client	https://www.plasticscm.com/download		//small[text()='More installers and other Operating Systems']	//strong[text()='Client installer']/parent::div/following-sibling::div[2]/a[normalize-space()='Download']							*.exe				
 .NET 10 Runtime x64	https://dotnet.microsoft.com/en-us/download/dotnet/10.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x64')]								*-10.*-x64.exe				
 .NET 10 Runtime x86	https://dotnet.microsoft.com/en-us/download/dotnet/10.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x86')]								*-10.*-x86.exe				
-.NET 9 Runtime x64	https://dotnet.microsoft.com/en-us/download/dotnet/9.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x64')]								*-9.*-x64.exe				
-.NET 9 Runtime x86	https://dotnet.microsoft.com/en-us/download/dotnet/9.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x86')]								*-9.*-x86.exe				
-.NET 8 Runtime x64	https://dotnet.microsoft.com/en-us/download/dotnet/8.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x64')]								*-8.*-x64.exe				
-.NET 8 Runtime x86	https://dotnet.microsoft.com/en-us/download/dotnet/8.0		//a[contains(@href, 'runtime-desktop') and contains(@href, 'x86')]								*-8.*-x86.exe				
-.NET 8 SDK	https://dotnet.microsoft.com/en-us/download/dotnet/8.0		//a[contains(@href, 'sdk-') and contains(@href, 'windows-x64-installer')]								*-8.*-x64.exe				
 .NET 10 SDK	https://dotnet.microsoft.com/en-us/download/dotnet/10.0		//a[contains(@href, 'sdk-') and contains(@href, 'windows-x64-installer')]								*-10.*-x64.exe				
 有道云笔记	https://artifact.lx.netease.com/download/ynote-electron/有道云笔记.exe										*.exe				
 Everything	https://www.voidtools.com/en-us/		//a[text()='Download Installer 64-bit']								*.exe				
