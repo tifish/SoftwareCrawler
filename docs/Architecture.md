@@ -102,7 +102,7 @@ SoftwareCrawler.slnx
 
 `DownloadBatch` 由 `MainForm.DownloadBatch` 持有，但不引用任何 UI 类型——菜单、快捷键和调试工具驱动的是同一个实例，所以取消能落到当前那一项上，无论是谁起的头。窗体只补它独有的两件事（`RunBatchAsync`）：等 `OnLoad` 把浏览器建好，以及运行期间锁住菜单项。测试注入自己的下载委托，因此批量的顺序与取消语义能脱离浏览器验证（`Tests/SoftwareCrawler.Tests/DownloadBatchTests.cs`）。
 
-`SoftwareItem.Download()` 是重试外壳（含串行闸门），`DownloadPipeline.RunAsync()` 是一次完整尝试——每次尝试新建一个 `DownloadPipeline`，那一趟的中间状态（建议文件名、大小、时间戳、目标路径、暂存路径）就是它的字段。其结果只有三种：`Succeeded` / `FailedAndRetry` / `FailedAndNoRetry`。重试次数来自 `Settings.DownloadRetryCount`，间隔 `DownloadRetryInterval` 秒。**只有可能是瞬时故障的错误才标记重试**（点击失败、脚本失败、超时、HTTP 非 2xx、字节数不足）；目录创建失败、文件名不合法、复制失败一律不重试。
+`SoftwareItem.Download()` 是重试外壳（含串行闸门），`DownloadPipeline.RunAsync()` 是一次完整尝试——每次尝试新建一个 `DownloadPipeline`，那一趟的中间状态（建议文件名、大小、时间戳、目标路径、暂存路径）就是它的字段。其结果只有三种：`Succeeded` / `FailedAndRetry` / `FailedAndNoRetry`。重试次数来自 `Settings.DownloadRetryCount`，间隔 `DownloadRetryInterval` 秒。**只有可能是瞬时故障的错误才标记重试**（点击失败、脚本失败、超时、HTTP 非 2xx、字节数不足）；目录创建失败、文件名不合法、复制失败一律不重试。浏览器这条路在等下载开始时，若导航以 ConnectionReset、CannotConnect、Disconnected、ServerUnreachable、Timeout 或 HostNameNotResolved 结束，而这一项没开代理、本机却配了代理，就在同一次尝试里改走那个代理，重新打开页面再执行一次脚本。只回退一次，总等待仍受 `StartDownloadTimeout` 限制。ConnectionAborted 不触发：导航被下载接走时本来就会中止，Chromium 重试一次被重置的连接时也会报它。
 
 文件传输超时是重试规则的例外：`DownloadTimeout` 默认 900 秒，浏览器等待以 `TimeoutException` 区分超时与用户取消；超时先取消浏览器传输，再清理暂存文件。HTTP 传输用同一时限并链接本项的取消令牌。两条路径均置运行时 `SoftwareItem.DownloadTimedOut`、返回 `FailedAndNoRetry`，让后续项继续。定时轮次沿用 `AutoFixService.OnRoundFinished`，手动批次结束时由 `OnTimeoutsFinished` 只提交超时项；成功清除冷却、取消不交接、同一项 24 小时冷却的规则不变。MCP `software_list` 显示超时标记，`auto_fix dispatch_timeouts` 可复测同一交接路径并用 `prompt` 覆盖 brief 做启动验证。
 

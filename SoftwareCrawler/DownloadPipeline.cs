@@ -194,10 +194,41 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             var startDownloadTimeout =
                 _item.StartDownloadTimeout > 0 ? _item.StartDownloadTimeout : Settings.StartDownloadTimeout;
             var waitCounter = startDownloadTimeout * 2;
+            var retriedThroughProxy = false;
             while (beginDownloadResult == BeginDownloadResult.NoDownload)
             {
                 if (_item.HasCancelled)
                     return DownloadOnceResult.FailedAndNoRetry;
+
+                // The page loaded; the file host then reset the connection. A frequent
+                // check does not retry the item, and the same direct path keeps failing,
+                // so this attempt opens the page once more through the machine proxy.
+                var fallbackProxy = retriedThroughProxy
+                    ? null
+                    : ProxyForTransportAttempt(2, _item.EffectiveProxy, Settings.Proxy);
+                if (
+                    IsBrowserTransportFailure(Browser.LastNavigationError)
+                    && !string.IsNullOrWhiteSpace(fallbackProxy)
+                    && !string.Equals(
+                        fallbackProxy,
+                        _item.EffectiveProxy,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                {
+                    retriedThroughProxy = true;
+                    Log.ZLogWarning(
+                        $"Download {_item.Name}: navigation failed ({Browser.LastNavigationError}), retrying through the proxy"
+                    );
+                    await Browser.EnsureProxy(fallbackProxy);
+                    await Browser.ResetToBlankPage();
+                    await Browser.Load(_item.WebPage);
+                    var retryClick = await ClickAndTriggerDownload();
+                    if (retryClick != DownloadOnceResult.Succeeded)
+                        return retryClick;
+
+                    continue;
+                }
 
                 await Task.Delay(500);
                 waitCounter--;
@@ -1822,6 +1853,23 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
 
         handler.SslOptions.AllowTlsResume = false;
         return handler;
+    }
+
+    /// <summary>
+    /// A browser navigation that ended before any download could start. A
+    /// connection the peer reset, or one that never completed. ConnectionAborted
+    /// is not one of these: that is how a navigation turns into a download, and
+    /// how Chromium reports its own retry of a reset.
+    /// </summary>
+    internal static bool IsBrowserTransportFailure(string? webErrorStatus)
+    {
+        return webErrorStatus
+            is "ConnectionReset"
+                or "CannotConnect"
+                or "Disconnected"
+                or "ServerUnreachable"
+                or "Timeout"
+                or "HostNameNotResolved";
     }
 
     /// <summary>

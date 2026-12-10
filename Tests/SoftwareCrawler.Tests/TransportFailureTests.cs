@@ -63,6 +63,24 @@ public class TransportFailureTests
     }
 
     [Fact]
+    public void BrowserNavigationResetIsATransportFailure()
+    {
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("ConnectionReset"));
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("CannotConnect"));
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("Disconnected"));
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("ServerUnreachable"));
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("Timeout"));
+        Assert.True(DownloadPipeline.IsBrowserTransportFailure("HostNameNotResolved"));
+
+        // The navigation is aborted when a download takes it over, and when
+        // Chromium retries a reset. Neither one is a reason to switch proxy.
+        Assert.False(DownloadPipeline.IsBrowserTransportFailure("ConnectionAborted"));
+        Assert.False(DownloadPipeline.IsBrowserTransportFailure("OperationCanceled"));
+        Assert.False(DownloadPipeline.IsBrowserTransportFailure(""));
+        Assert.False(DownloadPipeline.IsBrowserTransportFailure(null));
+    }
+
+    [Fact]
     public void WrappedConnectionErrorIsRetried()
     {
         var dropped = new HttpRequestException(

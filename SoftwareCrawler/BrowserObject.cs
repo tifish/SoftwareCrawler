@@ -354,14 +354,30 @@ public class BrowserObject
         CoreWebView2NavigationCompletedEventArgs e
     )
     {
-        if (!IsCurrentNavigation(e.NavigationId) || WebView2.Source.ToString() == "about:blank")
+        // EnsureProxy nulls this control before disposing it. A navigation that was
+        // still finishing — the reset we are falling back from — can complete on the
+        // old control, and reading Source then would throw.
+        var webView = WebView2;
+        if (webView?.CoreWebView2 == null)
+            return;
+
+        if (!IsCurrentNavigation(e.NavigationId) || webView.Source.ToString() == "about:blank")
             return;
 
         // A failed navigation is still the end of one. Treating only success as "loaded"
         // left the waiter hanging for the whole LoadPageEndTimeout whenever a navigation
         // turned into a download or errored out.
         if (!e.IsSuccess)
-            Log.ZLogDebug($"Navigation ended with {e.WebErrorStatus}: {WebView2.Source}");
+        {
+            var status = e.WebErrorStatus.ToString();
+            // A download cancels the navigation and reports ConnectionAborted, and so
+            // does Chromium's retry of a reset. The reset is what says the connection
+            // never completed, so a later abort must not erase it.
+            if (LastNavigationError.Length == 0 || status != "ConnectionAborted")
+                LastNavigationError = status;
+
+            Log.ZLogDebug($"Navigation ended with {e.WebErrorStatus}: {webView.Source}");
+        }
 
         Volatile.Write(ref _loadEndedTicks, DateTime.UtcNow.Ticks);
         _navigationCompletedTaskCompletionSource?.TrySetResult(true);
@@ -962,9 +978,17 @@ public class BrowserObject
 
     #endregion
 
+    /// <summary>
+    /// WebErrorStatus name of the navigation being waited on, when that navigation
+    /// failed. Empty after <see cref="PrepareLoadEvents"/>. The pipeline reads it
+    /// while waiting for a download to start.
+    /// </summary>
+    public string LastNavigationError { get; private set; } = "";
+
     public void PrepareLoadEvents()
     {
         _hasDownloadCancelled = false;
+        LastNavigationError = "";
         // Nothing has started yet: until it does, any load event belongs to the page
         // being left behind, not to the one this wait is for.
         _currentNavigationId = 0;
