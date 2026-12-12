@@ -46,12 +46,30 @@ jobs:
                   fetch-depth: 0
                   submodules: recursive
 
-            - name: Setup .NET
+            - name: Select stable .NET 10 SDK
+              id: sdk
+              shell: pwsh
+              run: |
+                  '{"sdk":{"version":"10.0.100","rollForward":"latestFeature","allowPrerelease":false}}' |
+                      Set-Content global.json -Encoding utf8
+                  if ((Get-Command dotnet -ErrorAction SilentlyContinue) -and
+                      (dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.\d+ ' })) {
+                      "installed=true" >> $env:GITHUB_OUTPUT
+                  }
+
+            - name: Install missing .NET SDK
+              if: steps.sdk.outputs.installed != 'true'
               uses: actions/setup-dotnet@v5
               with:
                   dotnet-version: 10.0.x
-                  cache: true
-                  cache-dependency-path: SoftwareCrawler/packages.lock.json
+
+            - name: Cache NuGet packages
+              uses: actions/cache@v5
+              with:
+                  path: ~/.nuget/packages
+                  key: nuget-${{ runner.os }}-net10-${{ hashFiles('SoftwareCrawler/packages.lock.json', 'Tests/SoftwareCrawler.Tests/SoftwareCrawler.Tests.csproj', 'Tools/SoftwareCrawlerMcp/SoftwareCrawlerMcp.csproj') }}
+                  restore-keys: |
+                      nuget-${{ runner.os }}-net10-
 
             - name: Compute commit count
               id: ver
@@ -62,13 +80,17 @@ jobs:
                   Set-Content -Path version.txt -Value $count -NoNewline -Encoding ascii
                   Write-Host "commit count = $count"
 
-            - name: Test
-              run: dotnet test Tests\SoftwareCrawler.Tests\SoftwareCrawler.Tests.csproj -c Release --nologo
+            # The test project builds the app into bin via ProjectReference.
+            - name: Build Release and test
+              run: dotnet test Tests\SoftwareCrawler.Tests\SoftwareCrawler.Tests.csproj -c Release --nologo -p:Version=${{ steps.ver.outputs.count }}
 
-            - name: Build Release
-              # Version major = commit count (e.g. 123.0.0.0).
+            - name: Verify app version and publish MCP
+              shell: pwsh
               run: |
-                  dotnet build SoftwareCrawler\SoftwareCrawler.csproj -c Release /p:Version=${{ steps.ver.outputs.count }}
+                  $version = (Get-Item bin\SoftwareCrawler.exe).VersionInfo.FileVersion
+                  if ($version -ne "${{ steps.ver.outputs.count }}.0.0.0") {
+                      throw "Unexpected SoftwareCrawler version: $version"
+                  }
                   dotnet publish Tools\SoftwareCrawlerMcp\SoftwareCrawlerMcp.csproj -c Release
 
             - name: Zip files
