@@ -123,6 +123,18 @@ public class GitHubReleaseAssetTests
                 {
                   "name": "T3-Code-0.1.7-x64.dmg",
                   "url": "https://api.github.com/repos/pingdotgg/t3code/releases/assets/4"
+                },
+                {
+                  "name": "T3-Code-0.1.7-x64.zip",
+                  "url": "https://api.github.com/repos/pingdotgg/t3code/releases/assets/5"
+                },
+                {
+                  "name": "t3-0.1.7-win32-arm64.zip",
+                  "url": "https://api.github.com/repos/pingdotgg/t3code/releases/assets/6"
+                },
+                {
+                  "name": "t3-0.1.7-win32-x64.zip",
+                  "url": "https://api.github.com/repos/pingdotgg/t3code/releases/assets/7"
                 }
               ]
             }
@@ -131,6 +143,10 @@ public class GitHubReleaseAssetTests
         Assert.Equal(
             "https://api.github.com/repos/pingdotgg/t3code/releases/assets/2",
             GitHubReleaseAsset.FindAssetApiUrl(json, "*-x64.exe")
+        );
+        Assert.Equal(
+            "https://api.github.com/repos/pingdotgg/t3code/releases/assets/7",
+            GitHubReleaseAsset.FindAssetApiUrl(json, "t3-*-win32-x64.zip")
         );
         Assert.Null(GitHubReleaseAsset.FindAssetApiUrl(json, "*-no-such-file"));
 
