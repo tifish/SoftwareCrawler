@@ -67,7 +67,9 @@
     <PackageReference Include="System.CommandLine" Version="2.0.8" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\JeekTools.NET\JeekTools.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Core\JeekTools.Core.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Logging\JeekTools.Logging.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Mcp\JeekTools.Mcp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SoftwareCrawler.Tests" />

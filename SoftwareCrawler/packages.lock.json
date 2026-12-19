@@ -20,11 +20,6 @@
         "resolved": "2.0.8",
         "contentHash": "FbpgF8p/ClXnoXEWLjQB34kNh5rsLewEgIgLyVzLDucAOQ4cNs7ec9Cam7gdKPruSb6zp4Mx8htZGTL4/5PJPg=="
       },
-      "DotNetRunCmd": {
-        "type": "Transitive",
-        "resolved": "2.2.2",
-        "contentHash": "/aMMx81J91H2utBzoqWQCn4r+wJq5qoBuLEVqA+QFV/igNs1AvO7CP39syhwQkqDuk/wVnpwEOkcnsuiz5JFdA=="
-      },
       "Microsoft.Extensions.DependencyInjection": {
         "type": "Transitive",
         "resolved": "8.0.0",
@@ -82,19 +77,29 @@
       },
       "ZLogger": {
         "type": "Transitive",
-        "resolved": "2.5.10",
-        "contentHash": "KjQaJ1M3b7cuouXwxhX1CEyCqQ1mOlFslGe5lSELmDYIo5kemzi2Y23jeESqtXrNw+iLLN2+89qpm9Il/cG0bg==",
+        "resolved": "2.6.2",
+        "contentHash": "+uXd24Z3h3z6yRoPyz+m9Ww48xUE7vlKL/f0MTia/Wfkvqh/4BwayIIWYMEsYZFFoOkr9hlE8MB6o9R04gDviQ==",
         "dependencies": {
           "Microsoft.Extensions.Logging": "8.0.0",
           "System.IO.Hashing": "8.0.0",
           "Utf8StringInterpolation": "1.3.1"
         }
       },
-      "jeektools": {
+      "jeektools.core": {
+        "type": "Project"
+      },
+      "jeektools.logging": {
         "type": "Project",
         "dependencies": {
-          "DotNetRunCmd": "[2.2.2, )",
-          "ZLogger": "[2.5.10, )"
+          "JeekTools.Core": "[1.0.0, )",
+          "ZLogger": "[2.6.2, )"
+        }
+      },
+      "jeektools.mcp": {
+        "type": "Project",
+        "dependencies": {
+          "JeekTools.Core": "[1.0.0, )",
+          "JeekTools.Logging": "[1.0.0, )"
         }
       }
     },

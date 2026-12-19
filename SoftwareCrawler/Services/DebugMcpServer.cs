@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using JeekTools;
+using JeekTools.Mcp;
 using Microsoft.Extensions.Logging;
 using SoftwareCrawler.Models;
 using ZLogger;
@@ -64,7 +65,6 @@ internal static class DebugMcpServer
             {
                 ServerName = "software-crawler-debug",
                 ServerTitle = "SoftwareCrawler Debug Server",
-                Graph = Graph,
                 GetVersion = () => AutoUpdateService.GetDisplayVersion(),
                 Enabled = ListeningEnabled,
                 // Named pipe only: nothing to allocate, so worktree instances cannot
@@ -76,6 +76,8 @@ internal static class DebugMcpServer
                 ToolListProvider = DebugMcpContract.BuildToolList,
             }
         );
+
+        host.RegisterObjectGraphTools(Graph);
 
         host.AddTool("control_tree", ControlTreeAsync);
         host.AddTool("screenshot", ScreenshotAsync);
