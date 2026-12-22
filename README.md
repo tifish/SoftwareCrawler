@@ -34,4 +34,4 @@ Build.cmd
 
 See [docs/Requirements.md](docs/Requirements.md) and [docs/Architecture.md](docs/Architecture.md) for design details.
 
-License: [MIT](LICENSE)
+License: [Apache-2.0](LICENSE)

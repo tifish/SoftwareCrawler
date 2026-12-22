@@ -38,4 +38,4 @@ Build.cmd
 - `Run.cmd`：Debug 编译并启动；`Build.cmd`：Release 打包输出到 `bin`。
 - 需求与架构说明见 [docs/Requirements.md](docs/Requirements.md) 和 [docs/Architecture.md](docs/Architecture.md)。
 
-许可证：[MIT](LICENSE)
+许可证：[Apache-2.0](LICENSE)
