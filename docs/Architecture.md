@@ -352,10 +352,10 @@ Claude Code ──stdio──> bin/SoftwareCrawlerMcp.exe ──命名管道 JSO
 ## 11. 日志、更新与发布
 
 - **日志**：ZLogger 滚动文件，写在可执行目录的 `Logs/`，保留 7 天，`SoftwareCrawler.log` 是指向当前文件的硬链接别名。Debug 构建记到 `Debug` 级别。
-- **版本号**：CI 用 `git rev-list --count HEAD` 作为主版本号（`123.0.0.0`），同时写出 `version.txt`。本地构建恒为 `0.0.0.0`，UI 显示 `dev build`。
-- **自动更新**：`AutoUpdateService` 包装 JeekTools 的 `AutoUpdater`，从固定 tag `latest_release` 拉 `version.txt` 比对，下载 `SoftwareCrawler.zip` 到暂存目录，再启动 `bin/AutoUpdate.ps1` 完成"等进程退出 → 换文件 → 重启"。**Debug 构建禁用更新**；启动时检查一次，之后按 `UpdateCheckFrequency` 定时。
-- **发布**：`.github/workflows/build-and-release.yml` 在 push main 时发布，删除并重建 `latest_release` tag，上传 zip 与 version.txt。本地对应 `Build.cmd`（Release + NetBeauty，输出到 `bin`；无 ReadyToRun）。
-- **安装**：`install.ps1` 装到 `%LOCALAPPDATA%\Programs\SoftwareCrawler`，建开始菜单快捷方式，缺运行时则调 `bin/Setup.cmd`（内含提权 + `dotnet-install.ps1`）。安装过程不写注册表——程序唯一会写的是开机启动那个 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值，见 `StartupService`，且只在用户显式开启时才写。
+- **版本号**：CI 用 `git rev-list --count HEAD` 作为主版本号（`123.0.0.0`），对外展示为 `v123`。本地构建恒为 `0.0.0.0`，UI 显示 `dev build`。
+- **自动更新**：`AutoUpdateService` 接入 `JeekTools.Update`（`AppUpdateClient` + `SelfUpdateApplier`），并行查询腾讯 CNB 与 GitHub 固定 `latest` Release 的 `latest.json`，测速下载并校验 `SoftwareCrawler-win-x64.zip` 后，由新版 EXE 以 `--apply-update` 自替换并重启。**Debug 构建禁用更新**；启动时检查一次，之后按 `UpdateCheckFrequency` 定时。
+- **发布**：`.github/workflows/build-and-release.yml` 在 push main 时覆盖 GitHub 与腾讯 CNB 的固定 `latest` Release（先传 `SoftwareCrawler-win-x64.zip` 与 `install.cmd`，再传 `latest.json`）；`.github/workflows/installer.yml` 负责 `install.cmd` 语法校验与独立同步。本地对应 `Build.cmd`（Release + NetBeauty，输出到 `bin`；无 ReadyToRun）。
+- **安装**：根目录 `install.cmd`（CMD + PowerShell 5.1 单文件混合脚本）自动测速选源安装到 `%LOCALAPPDATA%\Programs\SoftwareCrawler`，创建开始菜单与桌面快捷方式，缺 .NET 10 桌面运行时则调 `bin/Setup.cmd`（内含提权 + `dotnet-install.ps1`）。安装过程不写注册表——程序唯一会写的是开机启动那个 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值，见 `StartupService`，且只在用户显式开启时才写。
 
 ## 12. 关键不变式
 

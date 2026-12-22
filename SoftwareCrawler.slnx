@@ -3,6 +3,7 @@
   <Project Path="JeekTools.NET/src/JeekTools.Core/JeekTools.Core.csproj" />
   <Project Path="JeekTools.NET/src/JeekTools.Logging/JeekTools.Logging.csproj" />
   <Project Path="JeekTools.NET/src/JeekTools.Mcp/JeekTools.Mcp.csproj" />
+  <Project Path="JeekTools.NET/src/JeekTools.Update/JeekTools.Update.csproj" />
   <Project Path="Tools/SoftwareCrawlerMcp/SoftwareCrawlerMcp.csproj" />
   <Project Path="Tests/SoftwareCrawler.Tests/SoftwareCrawler.Tests.csproj" />
 </Solution>

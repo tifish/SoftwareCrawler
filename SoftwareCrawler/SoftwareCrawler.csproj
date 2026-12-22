@@ -70,6 +70,7 @@
     <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Core\JeekTools.Core.csproj" />
     <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Logging\JeekTools.Logging.csproj" />
     <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Mcp\JeekTools.Mcp.csproj" />
+    <ProjectReference Include="..\JeekTools.NET\src\JeekTools.Update\JeekTools.Update.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SoftwareCrawler.Tests" />

@@ -101,6 +101,9 @@
           "JeekTools.Core": "[1.0.0, )",
           "JeekTools.Logging": "[1.0.0, )"
         }
+      },
+      "jeektools.update": {
+        "type": "Project"
       }
     },
     "net10.0-windows7.0/win-x64": {
