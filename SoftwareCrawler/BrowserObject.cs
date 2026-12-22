@@ -303,11 +303,35 @@ public class BrowserObject
         || LoadEndedFor >= AnnouncedGrace
         || NavigatedInPlaceFor >= AnnouncedGrace;
 
+    public Func<string, bool>? DownloadNavigationInterceptor;
+
+    public string CurrentUrl
+    {
+        get
+        {
+            try
+            {
+                return WebView2?.Source?.ToString() ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+    }
+
     private void WebView2OnNavigationStarting(
         object? sender,
         CoreWebView2NavigationStartingEventArgs e
     )
     {
+        if (DownloadNavigationInterceptor?.Invoke(e.Uri) == true)
+        {
+            e.Cancel = true;
+            Log.ZLogDebug($"Intercepted navigation for HEAD precheck: {e.Uri}");
+            return;
+        }
+
         // A redirect keeps the id of the navigation it continues, so this stays put
         // across them and only moves when something genuinely new starts.
         _currentNavigationId = e.NavigationId;
@@ -556,6 +580,11 @@ public class BrowserObject
         // Prevent popup windows and navigate to the target URL in the same window
         e.Handled = true;
         _referer = WebView2.Source.ToString();
+        if (DownloadNavigationInterceptor?.Invoke(e.Uri) == true)
+        {
+            Log.ZLogDebug($"Intercepted popup navigation for HEAD precheck: {e.Uri}");
+            return;
+        }
         WebView2.CoreWebView2.Navigate(e.Uri);
     }
 
@@ -852,6 +881,13 @@ public class BrowserObject
         }
 
         BeginDownloadHandler?.Invoke(this, downloadItem);
+
+        if (downloadItem.IsCancelled)
+        {
+            e.Cancel = true;
+            e.Handled = true;
+            return;
+        }
 
         // Download directory may be changed in BeginDownloadHandler.
         e.ResultFilePath = downloadItem.DownloadedFilePath;

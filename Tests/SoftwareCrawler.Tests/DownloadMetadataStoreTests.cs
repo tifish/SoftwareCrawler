@@ -93,6 +93,129 @@ public class DownloadMetadataStoreTests
     }
 
     [Fact]
+    public void OlderRemoteFileWithDifferentSizeIsDetectedAsStaleMirror()
+    {
+        var newerLocal = new DateTime(2026, 12, 22, 8, 41, 32, DateTimeKind.Local);
+        var olderRemote = newerLocal.AddHours(-6);
+
+        // Stale CDN / Store FE3 node returning an older build must not downgrade local.
+        Assert.True(
+            DownloadPipeline.IsOlderThanStored(850_000_000, olderRemote, 855_922_324, newerLocal)
+        );
+        // Same size is handled by IsSameDownload, not stale-mirror detection.
+        Assert.False(
+            DownloadPipeline.IsOlderThanStored(855_922_324, olderRemote, 855_922_324, newerLocal)
+        );
+        // Newer remote build with different size is a legitimate update.
+        Assert.False(
+            DownloadPipeline.IsOlderThanStored(
+                860_000_000,
+                newerLocal.AddHours(1),
+                855_922_324,
+                newerLocal
+            )
+        );
+        // Within 2-second timestamp tolerance is not treated as older.
+        Assert.False(
+            DownloadPipeline.IsOlderThanStored(
+                850_000_000,
+                newerLocal.AddSeconds(-1),
+                855_922_324,
+                newerLocal
+            )
+        );
+        // Missing timestamp on either side cannot claim staleness.
+        Assert.False(DownloadPipeline.IsOlderThanStored(850_000_000, null, 855_922_324, newerLocal));
+        Assert.False(DownloadPipeline.IsOlderThanStored(850_000_000, olderRemote, 855_922_324, null));
+    }
+
+    [Fact]
+    public void NavigationPrecheckMatchesDirectDownloadTargetsAndSkipsPages()
+    {
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Armed + direct binary extensions
+        Assert.True(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://downloads.claude.ai/claude-code-releases/2.1.354/win32-x64/claude.exe",
+                "https://downloads.claude.ai/claude-code-releases/latest",
+                "",
+                isArmed: true,
+                allowed
+            )
+        );
+        Assert.True(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-26.1215-x64.dmg",
+                "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml",
+                "Codex-x64.dmg",
+                isArmed: true,
+                allowed
+            )
+        );
+
+        // Armed + extensionless / GUID download URLs when SaveAsFileName is set
+        Assert.True(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://downloads.claude.ai/claude-code-releases/2.1.354/darwin-arm64/claude",
+                "https://downloads.claude.ai/claude-code-releases/latest",
+                "claude-macos-arm64",
+                isArmed: true,
+                allowed
+            )
+        );
+        Assert.True(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/f9ca88d1-4d3f-4e77-b522-3a2424316766?P1=123",
+                "https://store.rg-adguard.net/",
+                "OpenAI.Codex.Msix",
+                isArmed: true,
+                allowed
+            )
+        );
+
+        // Not armed, same as WebPage, HTML page, or already allowed URL are never intercepted
+        Assert.False(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://downloads.claude.ai/claude-code-releases/2.1.354/win32-x64/claude.exe",
+                "https://downloads.claude.ai/claude-code-releases/latest",
+                "",
+                isArmed: false,
+                allowed
+            )
+        );
+        Assert.False(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://example.com/download/index.html",
+                "https://example.com/",
+                "App.exe",
+                isArmed: true,
+                allowed
+            )
+        );
+        Assert.False(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://example.com/downloads/",
+                "https://example.com/",
+                "App.exe",
+                isArmed: true,
+                allowed
+            )
+        );
+
+        allowed.Add("https://downloads.claude.ai/claude-code-releases/2.1.354/win32-x64/claude.exe");
+        Assert.False(
+            DownloadPipeline.ShouldPrecheckNavigationUrl(
+                "https://downloads.claude.ai/claude-code-releases/2.1.354/win32-x64/claude.exe",
+                "https://downloads.claude.ai/claude-code-releases/latest",
+                "",
+                isArmed: true,
+                allowed
+            )
+        );
+    }
+
+    [Fact]
     public void ResponseHeaderFactsKeepContentLengthAndLastModified()
     {
         const string payload = """

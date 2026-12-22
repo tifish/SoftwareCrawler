@@ -167,4 +167,31 @@ public class GitHubReleaseAssetTests
 
         Assert.Null(GitHubReleaseAsset.FindAssetApiUrl(ambiguous, "*-x64.exe"));
     }
+
+    [Fact]
+    public void FindAssetReturnsNameSizeAndUpdatedAtForPrecheck()
+    {
+        const string json = """
+            {
+              "assets": [
+                {
+                  "name": "T3-Code-0.1.7-x64.exe",
+                  "url": "https://api.github.com/repos/pingdotgg/t3code/releases/assets/2",
+                  "size": 98765432,
+                  "updated_at": "2026-12-21T10:20:30Z"
+                }
+              ]
+            }
+            """;
+
+        var resolved = GitHubReleaseAsset.FindAsset(json, "*-x64.exe");
+        Assert.NotNull(resolved);
+        Assert.Equal("https://api.github.com/repos/pingdotgg/t3code/releases/assets/2", resolved.Value.ApiUrl);
+        Assert.Equal("T3-Code-0.1.7-x64.exe", resolved.Value.Name);
+        Assert.Equal(98765432, resolved.Value.Size);
+        Assert.Equal(
+            new DateTime(2026, 12, 21, 10, 20, 30, DateTimeKind.Utc),
+            resolved.Value.UpdatedAt?.ToUniversalTime()
+        );
+    }
 }

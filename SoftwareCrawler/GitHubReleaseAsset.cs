@@ -94,12 +94,27 @@ internal readonly record struct GitHubReleaseAsset(
         return $"https://api.github.com/repos/{owner}/{repo}/releases/tags/{Uri.EscapeDataString(asset.Tag)}";
     }
 
+    internal readonly record struct ResolvedAsset(
+        string ApiUrl,
+        string Name,
+        long Size,
+        DateTime? UpdatedAt
+    );
+
     /// <summary>
     /// The API URL of the named asset (<c>assets[].url</c>), which redirects to
     /// the file. <c>browser_download_url</c> is the gateway link that just failed,
     /// so it is not used. A wildcard file name must match exactly one asset.
     /// </summary>
-    internal static string? FindAssetApiUrl(string json, string fileName)
+    internal static string? FindAssetApiUrl(string json, string fileName) =>
+        FindAsset(json, fileName)?.ApiUrl;
+
+    /// <summary>
+    /// Resolves the matching asset's API URL along with its file name, size, and
+    /// update timestamp from the release JSON so callers can check whether the
+    /// local file is already current before opening a download stream.
+    /// </summary>
+    internal static ResolvedAsset? FindAsset(string json, string fileName)
     {
         try
         {
@@ -108,7 +123,7 @@ internal readonly record struct GitHubReleaseAsset(
                 return null;
 
             var wildcard = IsWildcard(fileName);
-            string? found = null;
+            ResolvedAsset? found = null;
             foreach (var asset in assets.EnumerateArray())
             {
                 if (!asset.TryGetProperty("name", out var nameElement))
@@ -125,15 +140,32 @@ internal readonly record struct GitHubReleaseAsset(
                 if (string.IsNullOrWhiteSpace(apiUrl))
                     return null;
 
+                long size = 0;
+                if (
+                    asset.TryGetProperty("size", out var sizeElement)
+                    && sizeElement.ValueKind == JsonValueKind.Number
+                )
+                    sizeElement.TryGetInt64(out size);
+
+                DateTime? updatedAt = null;
+                if (
+                    asset.TryGetProperty("updated_at", out var updatedElement)
+                    && updatedElement.ValueKind == JsonValueKind.String
+                    && DateTimeOffset.TryParse(updatedElement.GetString(), out var dto)
+                )
+                    updatedAt = dto.LocalDateTime;
+
+                var resolved = new ResolvedAsset(apiUrl, name, size, updatedAt);
+
                 // An exact name returns on the first hit, as it always has. A pattern
                 // must name one asset: zero or several is not a file we can fetch.
                 if (!wildcard)
-                    return apiUrl;
+                    return resolved;
 
                 if (found != null)
                     return null;
 
-                found = apiUrl;
+                found = resolved;
             }
 
             return found;

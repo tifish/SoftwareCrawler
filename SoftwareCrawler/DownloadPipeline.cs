@@ -168,9 +168,14 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
         var pendingLocalPath = string.Empty;
         var pendingDownloadUrl = string.Empty;
         var beginDownloadResult = BeginDownloadResult.NoDownload;
+        var precheckArmed = false;
+        var allowedNavigationUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? pendingPrecheckUrl = null;
+        string? pendingPrecheckReferer = null;
 
         Browser.BeginDownloadHandler += OnBeginDownloadHandler;
         Browser.DownloadProgressHandler += OnDownloadProgressHandler;
+        Browser.DownloadNavigationInterceptor = OnInterceptDownloadNavigation;
 
         // Download
         try
@@ -193,12 +198,46 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             _item.Status = DownloadingStatus.WaitingForDownload;
             var startDownloadTimeout =
                 _item.StartDownloadTimeout > 0 ? _item.StartDownloadTimeout : Settings.StartDownloadTimeout;
-            var waitCounter = startDownloadTimeout * 2;
+            var waitDeadline = DateTime.UtcNow.AddSeconds(startDownloadTimeout);
             var retriedThroughProxy = false;
             while (beginDownloadResult == BeginDownloadResult.NoDownload)
             {
                 if (_item.HasCancelled)
                     return DownloadOnceResult.FailedAndNoRetry;
+
+                var precheckUrl = Interlocked.Exchange(ref pendingPrecheckUrl, null);
+                if (!string.IsNullOrEmpty(precheckUrl))
+                {
+                    var precheckReferer = Interlocked.Exchange(ref pendingPrecheckReferer, null);
+                    var precheckResult = await TryPrecheckNavigationDownloadAsync(
+                        precheckUrl,
+                        precheckReferer
+                    );
+                    if (_item.HasCancelled)
+                        return DownloadOnceResult.FailedAndNoRetry;
+
+                    if (
+                        precheckResult is BeginDownloadResult.Downloaded
+                        or BeginDownloadResult.HasUpdate
+                        or BeginDownloadResult.Failed
+                    )
+                    {
+                        beginDownloadResult = precheckResult;
+                        break;
+                    }
+
+                    // Confirmed update or server did not answer HEAD cleanly: let WebView2
+                    // proceed with the real navigation/download without intercepting again.
+                    allowedNavigationUrls.Add(precheckUrl);
+                    if (precheckResult == BeginDownloadResult.Started)
+                    {
+                        precheckArmed = false;
+                        beginDownloadResult = BeginDownloadResult.NoDownload;
+                    }
+
+                    await Browser.Load(precheckUrl);
+                    continue;
+                }
 
                 // The page loaded; the file host then reset the connection. A frequent
                 // check does not retry the item, and the same direct path keeps failing,
@@ -217,6 +256,8 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 )
                 {
                     retriedThroughProxy = true;
+                    precheckArmed = false;
+                    allowedNavigationUrls.Clear();
                     Log.ZLogWarning(
                         $"Download {_item.Name}: navigation failed ({Browser.LastNavigationError}), retrying through the proxy"
                     );
@@ -230,10 +271,10 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                     continue;
                 }
 
-                await Task.Delay(500);
-                waitCounter--;
-                if (waitCounter == 0)
+                if (DateTime.UtcNow >= waitDeadline)
                     return Failed("Failed to start download.", DownloadOnceResult.FailedAndRetry);
+
+                await Task.Delay(100);
             }
 
             // Do not download.
@@ -286,8 +327,78 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 await DeleteStagedFile(downloadedFilePath);
 
             _item.UiSynchronizationContext = null;
+            Browser.DownloadNavigationInterceptor = null;
             Browser.BeginDownloadHandler -= OnBeginDownloadHandler;
             Browser.DownloadProgressHandler -= OnDownloadProgressHandler;
+        }
+
+        bool OnInterceptDownloadNavigation(string url)
+        {
+            if (
+                !ShouldPrecheckNavigationUrl(
+                    url,
+                    _item.WebPage,
+                    _item.SaveAsFileName,
+                    precheckArmed,
+                    allowedNavigationUrls
+                )
+            )
+                return false;
+
+            if (Interlocked.CompareExchange(ref pendingPrecheckUrl, url, null) != null)
+                return false;
+
+            pendingPrecheckReferer = Browser.CurrentUrl;
+            return true;
+        }
+
+        async Task<BeginDownloadResult> TryPrecheckNavigationDownloadAsync(
+            string url,
+            string? referer
+        )
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(
+                    _item.CancellationToken
+                );
+                cts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                var headItem = await TryHeadDownloadItemAsync(
+                    url,
+                    _item.EffectiveProxy,
+                    referer,
+                    cts.Token
+                );
+                if (headItem == null)
+                    return BeginDownloadResult.NoDownload;
+
+                beginDownloadResult = BeginDownloadResult.NoDownload;
+                OnBeginDownloadHandler(this, headItem);
+                var result = beginDownloadResult;
+                if (result == BeginDownloadResult.NeedSize)
+                    return BeginDownloadResult.NoDownload;
+
+                if (result == BeginDownloadResult.Downloaded)
+                {
+                    Log.ZLogDebug(
+                        $"{_item.Name}: HEAD precheck matched local file ({headItem.TotalBytes} bytes), skipping browser GET for {url}"
+                    );
+                }
+
+                return result;
+            }
+            catch (OperationCanceledException) when (_item.HasCancelled)
+            {
+                return BeginDownloadResult.NoDownload;
+            }
+            catch (Exception ex)
+            {
+                Log.ZLogDebug(
+                    $"{_item.Name}: HEAD precheck fell back to browser for {url}: {ex.Message}"
+                );
+                return BeginDownloadResult.NoDownload;
+            }
         }
 
         // Fetch WebPage with HttpClient and stream it to disk, bypassing the browser.
@@ -311,13 +422,71 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                     && patternAsset.IsPattern;
                 if (patternRequest)
                 {
+                    GitHubReleaseAsset.ResolvedAsset? resolvedAsset;
                     try
                     {
                         using var patternCts = CancellationTokenSource.CreateLinkedTokenSource(
                             _item.CancellationToken
                         );
                         patternCts.CancelAfter(TimeSpan.FromSeconds(startDownloadTimeout));
-                        response = await TryGitHubReleaseApiAsync(null, patternCts.Token);
+                        resolvedAsset = await TryResolveGitHubReleaseAssetAsync(
+                            null,
+                            patternCts.Token
+                        );
+                    }
+                    catch (OperationCanceledException) when (_item.HasCancelled)
+                    {
+                        return DownloadOnceResult.FailedAndNoRetry;
+                    }
+                    catch (Exception ex)
+                    {
+                        return Failed(
+                            $"Failed to request download URL: {DescribeTransportFailure(ex)}",
+                            DownloadOnceResult.FailedAndRetry
+                        );
+                    }
+
+                    if (resolvedAsset == null)
+                        return Failed(
+                            $"GitHub release has no single asset matching {patternAsset.FileName}.",
+                            _item.HasCancelled
+                                ? DownloadOnceResult.FailedAndNoRetry
+                                : DownloadOnceResult.FailedAndRetry
+                        );
+
+                    if (resolvedAsset.Value.Size > 0 || resolvedAsset.Value.UpdatedAt.HasValue)
+                    {
+                        var metaItem = new DownloadItem
+                        {
+                            Url = resolvedAsset.Value.ApiUrl,
+                            SuggestedFileName = resolvedAsset.Value.Name,
+                            TotalBytes = resolvedAsset.Value.Size,
+                            EndTime = resolvedAsset.Value.UpdatedAt,
+                            LastUpdateTime = DateTime.Now,
+                        };
+                        OnBeginDownloadHandler(this, metaItem);
+                        switch (beginDownloadResult)
+                        {
+                            case BeginDownloadResult.Failed:
+                                return DownloadOnceResult.FailedAndRetry;
+                            case BeginDownloadResult.Downloaded:
+                                return await Succeeded(DownloadingStatus.SameFileAlreadyDownloaded);
+                            case BeginDownloadResult.HasUpdate:
+                                return await Succeeded(DownloadingStatus.HasUpdate);
+                        }
+                        beginDownloadResult = BeginDownloadResult.NoDownload;
+                    }
+
+                    try
+                    {
+                        using var assetCts = CancellationTokenSource.CreateLinkedTokenSource(
+                            _item.CancellationToken
+                        );
+                        assetCts.CancelAfter(TimeSpan.FromSeconds(startDownloadTimeout));
+                        response = await OpenGitHubReleaseAssetStreamAsync(
+                            resolvedAsset.Value.ApiUrl,
+                            assetCts.Token
+                        );
                     }
                     catch (OperationCanceledException) when (_item.HasCancelled)
                     {
@@ -333,7 +502,7 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
 
                     if (response == null)
                         return Failed(
-                            $"GitHub release has no single asset matching {patternAsset.FileName}.",
+                            $"GitHub release asset download failed for {resolvedAsset.Value.Name}.",
                             _item.HasCancelled
                                 ? DownloadOnceResult.FailedAndNoRetry
                                 : DownloadOnceResult.FailedAndRetry
@@ -341,23 +510,97 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 }
                 else
                 {
+                    // Probe with HEAD first so unchanged files transfer zero body bytes.
+                    // Fall back to GET when the server rejects HEAD or omits metadata.
+                    var needGet = true;
                     try
                     {
-                        using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(
+                        using var headCts = CancellationTokenSource.CreateLinkedTokenSource(
                             _item.CancellationToken
                         );
-                        headerCts.CancelAfter(TimeSpan.FromSeconds(startDownloadTimeout));
-                        // A reset mid-handshake throws here, before any byte is saved.
-                        // Retry on a new connection; the frequent check will not retry the item.
-                        response = await SendWithTransportRetryAsync(
-                            (directClient, token) =>
-                                directClient.GetAsync(
-                                    _item.WebPage,
+                        headCts.CancelAfter(TimeSpan.FromSeconds(startDownloadTimeout));
+                        using var headResp = await SendWithTransportRetryAsync(
+                            async (directClient, token) =>
+                            {
+                                using var req = new HttpRequestMessage(
+                                    HttpMethod.Head,
+                                    _item.WebPage
+                                );
+                                req.Headers.AcceptEncoding.ParseAdd("identity");
+                                return await directClient.SendAsync(
+                                    req,
                                     HttpCompletionOption.ResponseHeadersRead,
                                     token
-                                ),
-                            headerCts.Token
+                                );
+                            },
+                            headCts.Token
                         );
+
+                        if (headResp.IsSuccessStatusCode)
+                        {
+                            var headItem = TryBuildDownloadItemFromHeaders(headResp, _item.WebPage);
+                            if (
+                                headItem != null
+                                && (headItem.TotalBytes > 0 || headItem.EndTime.HasValue)
+                            )
+                            {
+                                OnBeginDownloadHandler(this, headItem);
+                                switch (beginDownloadResult)
+                                {
+                                    case BeginDownloadResult.Failed:
+                                        return DownloadOnceResult.FailedAndRetry;
+                                    case BeginDownloadResult.Downloaded:
+                                        return await Succeeded(
+                                            DownloadingStatus.SameFileAlreadyDownloaded
+                                        );
+                                    case BeginDownloadResult.HasUpdate:
+                                        return await Succeeded(DownloadingStatus.HasUpdate);
+                                }
+                                beginDownloadResult = BeginDownloadResult.NoDownload;
+                            }
+                        }
+                        else if (IsGitHubGatewayFailure(headResp.StatusCode))
+                        {
+                            var failedUri = headResp.RequestMessage?.RequestUri;
+                            var resolved = await TryResolveGitHubReleaseAssetAsync(
+                                failedUri,
+                                headCts.Token
+                            );
+                            if (resolved != null)
+                            {
+                                if (resolved.Value.Size > 0 || resolved.Value.UpdatedAt.HasValue)
+                                {
+                                    var metaItem = new DownloadItem
+                                    {
+                                        Url = resolved.Value.ApiUrl,
+                                        SuggestedFileName = resolved.Value.Name,
+                                        TotalBytes = resolved.Value.Size,
+                                        EndTime = resolved.Value.UpdatedAt,
+                                        LastUpdateTime = DateTime.Now,
+                                    };
+                                    OnBeginDownloadHandler(this, metaItem);
+                                    switch (beginDownloadResult)
+                                    {
+                                        case BeginDownloadResult.Failed:
+                                            return DownloadOnceResult.FailedAndRetry;
+                                        case BeginDownloadResult.Downloaded:
+                                            return await Succeeded(
+                                                DownloadingStatus.SameFileAlreadyDownloaded
+                                            );
+                                        case BeginDownloadResult.HasUpdate:
+                                            return await Succeeded(DownloadingStatus.HasUpdate);
+                                    }
+                                    beginDownloadResult = BeginDownloadResult.NoDownload;
+                                }
+
+                                response = await OpenGitHubReleaseAssetStreamAsync(
+                                    resolved.Value.ApiUrl,
+                                    headCts.Token
+                                );
+                                if (response != null)
+                                    needGet = false;
+                            }
+                        }
                     }
                     catch (OperationCanceledException) when (_item.HasCancelled)
                     {
@@ -365,10 +608,42 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                     }
                     catch (Exception ex)
                     {
-                        return Failed(
-                            $"Failed to request download URL: {DescribeTransportFailure(ex)}",
-                            DownloadOnceResult.FailedAndRetry
+                        Log.ZLogDebug(
+                            $"DirectDownload HEAD probe skipped for {_item.Name}: {DescribeTransportFailure(ex)}"
                         );
+                    }
+
+                    if (needGet)
+                    {
+                        try
+                        {
+                            using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(
+                                _item.CancellationToken
+                            );
+                            headerCts.CancelAfter(TimeSpan.FromSeconds(startDownloadTimeout));
+                            // A reset mid-handshake throws here, before any byte is saved.
+                            // Retry on a new connection; the frequent check will not retry the item.
+                            response = await SendWithTransportRetryAsync(
+                                (directClient, token) =>
+                                    directClient.GetAsync(
+                                        _item.WebPage,
+                                        HttpCompletionOption.ResponseHeadersRead,
+                                        token
+                                    ),
+                                headerCts.Token
+                            );
+                        }
+                        catch (OperationCanceledException) when (_item.HasCancelled)
+                        {
+                            return DownloadOnceResult.FailedAndNoRetry;
+                        }
+                        catch (Exception ex)
+                        {
+                            return Failed(
+                                $"Failed to request download URL: {DescribeTransportFailure(ex)}",
+                                DownloadOnceResult.FailedAndRetry
+                            );
+                        }
                     }
                 }
 
@@ -419,7 +694,13 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                         );
                 }
 
-                using (response!)
+                if (response == null)
+                    return Failed(
+                        "Failed to request download URL.",
+                        DownloadOnceResult.FailedAndRetry
+                    );
+
+                using (response)
                 {
                     if (!response.IsSuccessStatusCode)
                         return Failed(
@@ -649,6 +930,7 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
 
                     // Arm the load and download waits before the click - the click is what
                     // navigates or starts the download.
+                    precheckArmed = i == xpathOrScripts.Count - 1;
                     Browser.PrepareLoadEvents();
 
                     // Scroll to the element first
@@ -688,6 +970,7 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                     if (_item.HasCancelled)
                         return DownloadOnceResult.FailedAndNoRetry;
 
+                    precheckArmed = i == xpathOrScripts.Count - 1;
                     Browser.PrepareLoadEvents();
 
                     // Scripts often include their own wait/retry loops (and may return a
@@ -715,7 +998,11 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 return false;
 
             var info = new FileInfo(localPath);
-            if (!IsSameDownload(size, downloadFileTime, info.Length, info.LastWriteTime))
+            var isSame = IsSameDownload(size, downloadFileTime, info.Length, info.LastWriteTime);
+            var isOlder =
+                !isSame
+                && IsOlderThanStored(size, downloadFileTime, info.Length, info.LastWriteTime);
+            if (!isSame && !isOlder)
             {
                 downloadFileSize = size;
                 return false;
@@ -726,9 +1013,14 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             // file would be a write for a file we just decided not to touch.
             downloadFileTime = null;
             targetFilePath = localPath;
-            Log.ZLogInformation(
-                $"{_item.Name}: Content-Length {size} matches the local file; not downloading"
-            );
+            if (isOlder)
+                Log.ZLogInformation(
+                    $"{_item.Name}: remote file is older than local ({info.LastWriteTime:yyyy-MM-dd HH:mm:ss}); skipping stale mirror"
+                );
+            else
+                Log.ZLogInformation(
+                    $"{_item.Name}: Content-Length {size} matches the local file; not downloading"
+                );
             await AbandonStagedDownload();
             return true;
         }
@@ -881,9 +1173,21 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                     fileInfo.Length,
                     fileInfo.LastWriteTime
                 );
+                var isOlderFile =
+                    !isSameFile
+                    && IsOlderThanStored(
+                        downloadFileSize,
+                        downloadFileTime,
+                        fileInfo.Length,
+                        fileInfo.LastWriteTime
+                    );
 
-                if (isSameFile)
+                if (isSameFile || isOlderFile)
                 {
+                    if (isOlderFile)
+                        Log.ZLogInformation(
+                            $"{_item.Name}: remote file ({downloadFileTime:yyyy-MM-dd HH:mm:ss}, {downloadFileSize} bytes) is older than local ({fileInfo.LastWriteTime:yyyy-MM-dd HH:mm:ss}, {fileInfo.Length} bytes); skipping stale mirror"
+                        );
                     beginDownloadResult = BeginDownloadResult.Downloaded;
                     targetFilePath = oldFile;
                     // The bytes did not change. Stamping a drifted Last-Modified
@@ -1279,12 +1583,14 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             return false;
 
         metadataFilePath = Path.Join(directory, metadata.FileName);
-        isSame = IsSameDownload(
-            currentSize,
-            currentLastModified,
-            metadata.Size,
-            metadata.LastModified
-        );
+        isSame =
+            IsSameDownload(currentSize, currentLastModified, metadata.Size, metadata.LastModified)
+            || IsOlderThanStored(
+                currentSize,
+                currentLastModified,
+                metadata.Size,
+                metadata.LastModified
+            );
         return true;
     }
 
@@ -1408,6 +1714,183 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             Log.ZLogDebug($"HEAD {url} did not report a size: {ex.Message}");
             return 0;
         }
+    }
+
+    private static readonly HashSet<string> NonDownloadExtensions = new(
+        StringComparer.OrdinalIgnoreCase
+    )
+    {
+        ".html",
+        ".htm",
+        ".xhtml",
+        ".php",
+        ".asp",
+        ".aspx",
+        ".jsp",
+        ".cfm",
+        ".js",
+        ".mjs",
+        ".css",
+        ".json",
+        ".xml",
+        ".svg",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+    };
+
+    /// <summary>
+    /// Decides whether a WebView2 navigation triggered by the final recipe step
+    /// looks like a direct file download candidate worth probing with HTTP HEAD
+    /// before letting the browser start a full GET transfer.
+    /// </summary>
+    internal static bool ShouldPrecheckNavigationUrl(
+        string url,
+        string itemWebPage,
+        string saveAsFileName,
+        bool isArmed,
+        ISet<string> allowedUrls
+    )
+    {
+        if (!isArmed || string.IsNullOrWhiteSpace(url) || allowedUrls.Contains(url))
+            return false;
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        if (
+            !uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        )
+            return false;
+
+        if (
+            !string.IsNullOrWhiteSpace(itemWebPage)
+            && string.Equals(url, itemWebPage, StringComparison.OrdinalIgnoreCase)
+        )
+            return false;
+
+        var path = uri.AbsolutePath;
+        if (string.IsNullOrEmpty(path) || path.EndsWith('/'))
+            return false;
+
+        var fileName = Uri.UnescapeDataString(Path.GetFileName(path));
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (
+            ExecutableFileTypes.Contains(ext)
+            || MacInstallerFileTypes.Contains(ext)
+            || ArchiveFileTypes.Contains(ext)
+        )
+            return true;
+
+        if (
+            !string.IsNullOrWhiteSpace(saveAsFileName)
+            && !NonDownloadExtensions.Contains(ext)
+        )
+            return true;
+
+        return false;
+    }
+
+    internal static DownloadItem? TryBuildDownloadItemFromHeaders(
+        HttpResponseMessage response,
+        string fallbackUrl
+    )
+    {
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (
+            mediaType is not null
+            && mediaType.Contains("html", StringComparison.OrdinalIgnoreCase)
+        )
+            return null;
+
+        var contentDisposition = response.Content.Headers.ContentDisposition;
+        var fileName =
+            contentDisposition?.FileNameStar ?? contentDisposition?.FileName?.Trim('"');
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            var finalUri = response.RequestMessage?.RequestUri ?? new Uri(fallbackUrl);
+            fileName = Uri.UnescapeDataString(Path.GetFileName(finalUri.LocalPath));
+        }
+
+        if (string.IsNullOrWhiteSpace(fileName))
+            return null;
+
+        return new DownloadItem
+        {
+            Url = response.RequestMessage?.RequestUri?.ToString() ?? fallbackUrl,
+            SuggestedFileName = fileName,
+            TotalBytes = response.Content.Headers.ContentLength ?? 0,
+            EndTime = response.Content.Headers.LastModified?.LocalDateTime,
+            LastUpdateTime = DateTime.Now,
+        };
+    }
+
+    private static async Task<DownloadItem?> TryHeadDownloadItemAsync(
+        string url,
+        string? proxy,
+        string? referer,
+        CancellationToken cancellationToken
+    )
+    {
+        using var handler = new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.None,
+        };
+        if (!string.IsNullOrWhiteSpace(proxy))
+            handler.Proxy = new WebProxy(proxy);
+
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "SoftwareCrawler/1.0 (Windows NT 10.0; Win64; x64)"
+        );
+
+        using var request = new HttpRequestMessage(HttpMethod.Head, url);
+        request.Headers.AcceptEncoding.ParseAdd("identity");
+        if (
+            !string.IsNullOrWhiteSpace(referer)
+            && Uri.TryCreate(referer, UriKind.Absolute, out var refUri)
+            && (
+                refUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                || refUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            )
+        )
+            request.Headers.Referrer = refUri;
+
+        using var response = await client.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken
+        );
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        var item = TryBuildDownloadItemFromHeaders(response, url);
+        if (item == null || (item.TotalBytes <= 0 && !item.EndTime.HasValue))
+            return null;
+
+        return item;
+    }
+
+    internal static bool IsOlderThanStored(
+        long currentSize,
+        DateTime? currentLastModified,
+        long storedSize,
+        DateTime? storedLastModified
+    )
+    {
+        if (currentSize > 0 && storedSize == currentSize)
+            return false;
+
+        return currentLastModified.HasValue
+            && storedLastModified.HasValue
+            && currentLastModified.Value < storedLastModified.Value.AddSeconds(-2);
     }
 
     internal static bool IsSameDownload(
@@ -2045,7 +2528,7 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
     /// Returns the CDN response, still open at the headers, or null when this
     /// URL is not a release asset or the API cannot name the file.
     /// </summary>
-    private async Task<HttpResponseMessage?> TryGitHubReleaseApiAsync(
+    private async Task<GitHubReleaseAsset.ResolvedAsset?> TryResolveGitHubReleaseAssetAsync(
         Uri? failedUri,
         CancellationToken cancellationToken
     )
@@ -2065,9 +2548,6 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
                 $"Download {_item.Name}: GitHub release gateway failed, resolving {asset.FileName} through the API"
             );
 
-        // Read the JSON and drop this response before the file request. The next
-        // attempt replaces the client, which would dispose a response still open
-        // on the previous one.
         string json;
         using (
             var releaseResponse = await SendWithTransportRetryAsync(
@@ -2098,8 +2578,9 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
 
             json = await releaseResponse.Content.ReadAsStringAsync(cancellationToken);
         }
-        var assetUrl = GitHubReleaseAsset.FindAssetApiUrl(json, asset.FileName);
-        if (assetUrl == null)
+
+        var resolved = GitHubReleaseAsset.FindAsset(json, asset.FileName);
+        if (resolved == null)
         {
             Log.ZLogWarning(
                 $"GitHub API fallback for {_item.Name} found no asset named {asset.FileName}"
@@ -2107,6 +2588,14 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
             return null;
         }
 
+        return resolved;
+    }
+
+    private async Task<HttpResponseMessage?> OpenGitHubReleaseAssetStreamAsync(
+        string assetUrl,
+        CancellationToken cancellationToken
+    )
+    {
         // Without application/octet-stream, the asset URL returns JSON metadata
         // instead of redirecting at the file. A new request each attempt: one
         // HttpRequestMessage cannot be sent twice.
@@ -2133,5 +2622,17 @@ internal sealed class DownloadPipeline(SoftwareItem softwareItem, bool testOnly)
         }
 
         return fileResponse;
+    }
+
+    private async Task<HttpResponseMessage?> TryGitHubReleaseApiAsync(
+        Uri? failedUri,
+        CancellationToken cancellationToken
+    )
+    {
+        var resolved = await TryResolveGitHubReleaseAssetAsync(failedUri, cancellationToken);
+        if (resolved == null)
+            return null;
+
+        return await OpenGitHubReleaseAssetStreamAsync(resolved.Value.ApiUrl, cancellationToken);
     }
 }
