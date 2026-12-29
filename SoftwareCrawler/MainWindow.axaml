@@ -1,0 +1,112 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:SoftwareCrawler"
+        x:Class="SoftwareCrawler.MainWindow"
+        Title="Software Crawler"
+        Width="1280"
+        Height="720"
+        MinWidth="800"
+        MinHeight="460">
+  <Window.Resources>
+    <local:StatusToBrushConverter x:Key="StatusToBrush" />
+  </Window.Resources>
+
+  <DockPanel LastChildFill="True">
+    <!-- Bottom status & action bar -->
+    <Border DockPanel.Dock="Bottom"
+            Padding="10,8"
+            BorderThickness="0,1,0,0"
+            BorderBrush="{DynamicResource BorderBrushSoft}"
+            Background="{DynamicResource SurfaceBrush}">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <TextBlock x:Name="ErrorMessageTextBlock"
+                   Grid.Column="0"
+                   VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis"
+                   Foreground="{DynamicResource DangerBrush}" />
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <Button x:Name="ShowBrowserButton" Content="Show browser" Click="ShowBrowserButton_Click" />
+          <Button x:Name="ShowDevToolsButton" Content="Show DevTools" Click="ShowDevToolsButton_Click" />
+          <Button x:Name="ClearCookiesButton" Content="Clear cookies" Click="ClearCookiesButton_Click" />
+          <Button x:Name="SettingsButton" Content="Settings" Click="SettingsButton_Click" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Main editable software grid -->
+    <DataGrid x:Name="SoftwareListDataGrid"
+              AutoGenerateColumns="False"
+              CanUserReorderColumns="True"
+              CanUserResizeColumns="True"
+              CanUserSortColumns="False"
+              FrozenColumnCount="1"
+              GridLinesVisibility="All"
+              SelectionMode="Extended"
+              SelectionChanged="SoftwareListDataGrid_SelectionChanged"
+              CellEditEnded="SoftwareListDataGrid_CellEditEnded">
+      <DataGrid.ContextMenu>
+        <ContextMenu x:Name="GridContextMenu">
+          <MenuItem x:Name="DownloadSelectedMenuItem" Header="Download selected" Click="DownloadSelectedMenuItem_Click" />
+          <MenuItem x:Name="DownloadAllMenuItem" Header="Download all" Click="DownloadAllMenuItem_Click" />
+          <Separator />
+          <MenuItem x:Name="TestSelectedMenuItem" Header="Test selected" Click="TestSelectedMenuItem_Click" />
+          <MenuItem x:Name="TestAllMenuItem" Header="Test all" Click="TestAllMenuItem_Click" />
+          <Separator />
+          <MenuItem x:Name="CancelMenuItem" Header="Cancel" IsEnabled="False" Click="CancelMenuItem_Click" />
+          <Separator />
+          <MenuItem x:Name="InsertNewMenuItem" Header="Insert new" Click="InsertNewMenuItem_Click" />
+          <MenuItem x:Name="DuplicateMenuItem" Header="Duplicate" Click="DuplicateMenuItem_Click" />
+          <MenuItem x:Name="DeleteMenuItem" Header="Delete" Click="DeleteMenuItem_Click" />
+          <MenuItem x:Name="MoveUpMenuItem" Header="Move up" Click="MoveUpMenuItem_Click" />
+          <MenuItem x:Name="MoveDownMenuItem" Header="Move down" Click="MoveDownMenuItem_Click" />
+          <MenuItem x:Name="ReloadMenuItem" Header="Reload" Click="ReloadMenuItem_Click" />
+          <MenuItem x:Name="EditScriptMenuItem" Header="Edit script..." Click="EditScriptMenuItem_Click" />
+          <Separator />
+          <MenuItem x:Name="OpenWebPageMenuItem" Header="Open web page" Click="OpenWebPageMenuItem_Click" />
+          <MenuItem x:Name="OpenWebPageInBrowserMenuItem" Header="Open web page in browser" Click="OpenWebPageInBrowserMenuItem_Click" />
+          <MenuItem x:Name="OpenDownloadDirectoryMenuItem" Header="Open download directory" Click="OpenDownloadDirectoryMenuItem_Click" />
+          <MenuItem x:Name="CleanUpLocalSettingsMenuItem" Header="Clean up unused local settings..." Click="CleanUpLocalSettingsMenuItem_Click" />
+        </ContextMenu>
+      </DataGrid.ContextMenu>
+
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Name" Binding="{Binding Name}" x:DataType="local:SoftwareItem" Width="170" />
+        <DataGridTemplateColumn Header="Status" IsReadOnly="True" Width="175">
+          <DataGridTemplateColumn.CellTemplate>
+            <DataTemplate x:DataType="local:SoftwareItem">
+              <TextBlock Text="{Binding Status}"
+                         Foreground="{Binding Status, Converter={StaticResource StatusToBrush}}"
+                         VerticalAlignment="Center"
+                         Margin="8,0" />
+            </DataTemplate>
+          </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTextColumn Header="Progress" Binding="{Binding Progress}" x:DataType="local:SoftwareItem" IsReadOnly="True" Width="150" />
+        <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding Enabled}" x:DataType="local:SoftwareItem" Width="88" />
+        <DataGridCheckBoxColumn Header="Use proxy" Binding="{Binding UseProxy}" x:DataType="local:SoftwareItem" Width="104" />
+        <DataGridCheckBoxColumn Header="Frequent check" Binding="{Binding FrequentCheck}" x:DataType="local:SoftwareItem" Width="134" />
+        <DataGridTextColumn Header="Last checked" Binding="{Binding LastChecked, StringFormat='{}{0:yyyy-MM-dd HH:mm}'}" x:DataType="local:SoftwareItem" IsReadOnly="True" Width="154" />
+        <DataGridTextColumn Header="Last downloaded file time" Binding="{Binding LastDownloadedFileTime, StringFormat='{}{0:yyyy-MM-dd HH:mm}'}" x:DataType="local:SoftwareItem" IsReadOnly="True" Width="192" />
+        <DataGridTextColumn Header="WebPage" Binding="{Binding WebPage}" x:DataType="local:SoftwareItem" Width="280" />
+        <DataGridCheckBoxColumn Header="DirectDownload" Binding="{Binding DirectDownload}" x:DataType="local:SoftwareItem" Width="115" />
+        <DataGridTextColumn Header="XPathOrScript1" Binding="{Binding XPathOrScript1}" x:DataType="local:SoftwareItem" Width="240" />
+        <DataGridTextColumn Header="XPathOrScript2" Binding="{Binding XPathOrScript2}" x:DataType="local:SoftwareItem" Width="200" />
+        <DataGridTextColumn Header="XPathOrScript3" Binding="{Binding XPathOrScript3}" x:DataType="local:SoftwareItem" Width="160" />
+        <DataGridTextColumn Header="XPathOrScript4" Binding="{Binding XPathOrScript4}" x:DataType="local:SoftwareItem" Width="140" />
+        <DataGridTextColumn Header="XPathOrScript5" Binding="{Binding XPathOrScript5}" x:DataType="local:SoftwareItem" Width="140" />
+        <DataGridTextColumn Header="Frames" Binding="{Binding Frames}" x:DataType="local:SoftwareItem" Width="100" />
+        <DataGridTextColumn Header="WaitSecondsBeforeClick" Binding="{Binding WaitSecondsBeforeClick}" x:DataType="local:SoftwareItem" Width="150" />
+        <DataGridTextColumn Header="StartDownloadTimeout" Binding="{Binding StartDownloadTimeout}" x:DataType="local:SoftwareItem" Width="150" />
+        <DataGridTextColumn Header="DownloadDirectory" Binding="{Binding DownloadDirectory}" x:DataType="local:SoftwareItem" Width="220" />
+        <DataGridTextColumn Header="DownloadDirectory2" Binding="{Binding DownloadDirectory2}" x:DataType="local:SoftwareItem" Width="180" />
+        <DataGridTextColumn Header="SaveAsFileName" Binding="{Binding SaveAsFileName}" x:DataType="local:SoftwareItem" Width="150" />
+        <DataGridTextColumn Header="FilePatternToDeleteBeforeDownload" Binding="{Binding FilePatternToDeleteBeforeDownload}" x:DataType="local:SoftwareItem" Width="210" />
+        <DataGridTextColumn Header="FilePatternToDeleteBeforeExtraction" Binding="{Binding FilePatternToDeleteBeforeExtraction}" x:DataType="local:SoftwareItem" Width="210" />
+        <DataGridCheckBoxColumn Header="ExtractAfterDownload" Binding="{Binding ExtractAfterDownload}" x:DataType="local:SoftwareItem" Width="145" />
+        <DataGridCheckBoxColumn Header="ExtractToRoot" Binding="{Binding ExtractToRoot}" x:DataType="local:SoftwareItem" Width="110" />
+        <DataGridTextColumn Header="ErrorMessage" Binding="{Binding ErrorMessage}" x:DataType="local:SoftwareItem" IsReadOnly="True" Width="260" />
+      </DataGrid.Columns>
+    </DataGrid>
+  </DockPanel>
+</Window>

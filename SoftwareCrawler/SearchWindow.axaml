@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SoftwareCrawler.SearchWindow"
+        Title="Find"
+        Width="440"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+  <StackPanel Margin="14" Spacing="10">
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+      <TextBlock Grid.Column="0" Text="Find what:" VerticalAlignment="Center" />
+      <TextBox x:Name="SearchTextBox"
+               Grid.Column="1"
+               PlaceholderText="Search all visible columns..."
+               TextChanged="SearchTextBox_TextChanged"
+               KeyDown="SearchTextBox_KeyDown" />
+    </Grid>
+
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+        <CheckBox x:Name="MatchCaseCheckBox"
+                  Content="Match case"
+                  IsCheckedChanged="OptionCheckBox_Changed" />
+        <CheckBox x:Name="FirstMatchPerRowCheckBox"
+                  Content="First match per row"
+                  IsChecked="True"
+                  IsCheckedChanged="OptionCheckBox_Changed" />
+      </StackPanel>
+
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+        <Button x:Name="PreviousButton" Content="Previous" MinWidth="78" Click="PreviousButton_Click" />
+        <Button x:Name="NextButton" Content="Next" MinWidth="78" Click="NextButton_Click" />
+      </StackPanel>
+    </Grid>
+
+    <TextBlock x:Name="StatusTextBlock"
+               FontSize="12"
+               Foreground="{DynamicResource TextMutedBrush}"
+               Text="" />
+  </StackPanel>
+</Window>

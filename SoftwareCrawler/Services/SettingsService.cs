@@ -239,7 +239,7 @@ public class SettingsService
         settings.StartDownloadTimeout = Math.Clamp(settings.StartDownloadTimeout, 1, 3600);
         settings.DownloadTimeout = Math.Clamp(settings.DownloadTimeout, 1, 86400);
         if (!Enum.IsDefined(settings.ColorMode))
-            settings.ColorMode = SystemColorMode.System;
+            settings.ColorMode = AppColorMode.System;
         if (!Enum.IsDefined(settings.UpdateCheckFrequency))
             settings.UpdateCheckFrequency = UpdateCheckFrequency.Daily;
         settings.FrequentCheckIntervalMinutes = Math.Clamp(

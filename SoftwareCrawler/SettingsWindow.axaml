@@ -1,0 +1,256 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:SoftwareCrawler"
+        x:Class="SoftwareCrawler.SettingsWindow"
+        Title="Settings"
+        Width="740"
+        Height="690"
+        MinWidth="660"
+        MinHeight="560"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+  <DockPanel Margin="12" LastChildFill="True">
+    <!-- Footer buttons -->
+    <StackPanel DockPanel.Dock="Bottom"
+                Orientation="Horizontal"
+                HorizontalAlignment="Right"
+                Spacing="8"
+                Margin="0,12,0,0">
+      <Button x:Name="OkButton"
+              Content="OK"
+              MinWidth="84"
+              HorizontalContentAlignment="Center"
+              IsDefault="True"
+              Click="OkButton_Click" />
+      <Button x:Name="CancelButton"
+              Content="Cancel"
+              MinWidth="84"
+              HorizontalContentAlignment="Center"
+              IsCancel="True"
+              Click="CancelButton_Click" />
+    </StackPanel>
+
+    <TabControl x:Name="SettingsTabControl">
+      <!-- Tab 1: General -->
+      <TabItem x:Name="GeneralTabItem" Header="General">
+        <ScrollViewer Padding="4,10,12,6">
+          <Grid ColumnDefinitions="200,*"
+                RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                RowSpacing="8"
+                ColumnSpacing="12">
+            <!-- Row 0: Proxy -->
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Proxy" VerticalAlignment="Top" Margin="0,6,0,0" />
+            <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+              <TextBox x:Name="ProxyTextBox" PlaceholderText="127.0.0.1:1982" />
+              <TextBlock Text="http://host:port or socks5://host:port"
+                         FontSize="11"
+                         Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+
+            <!-- Row 1..7: Numeric download settings -->
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Download retry count" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="DownloadRetryCountUpDown" Grid.Row="1" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="0" Maximum="100" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Download retry interval (s)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="DownloadRetryIntervalUpDown" Grid.Row="2" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="0" Maximum="3600" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="Load page end timeout (s)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="LoadPageEndTimeoutUpDown" Grid.Row="3" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="1" Maximum="3600" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="Try click count (times)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="TryClickCountUpDown" Grid.Row="4" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="1" Maximum="100" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Try click interval (s)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="TryClickIntervalUpDown" Grid.Row="5" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="0" Maximum="3600" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="6" Grid.Column="0" Text="Start download timeout (s)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="StartDownloadTimeoutUpDown" Grid.Row="6" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="1" Maximum="3600" Increment="1" FormatString="0" />
+
+            <TextBlock Grid.Row="7" Grid.Column="0" Text="Download timeout (s)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="DownloadTimeoutUpDown" Grid.Row="7" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="1" Maximum="86400" Increment="1" FormatString="0" />
+
+            <!-- Row 8: External JS editor -->
+            <TextBlock Grid.Row="8" Grid.Column="0" Text="External JavaScript editor" VerticalAlignment="Center" />
+            <Grid Grid.Row="8" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox x:Name="ExternalJavascriptEditorTextBox" Grid.Column="0" />
+              <Button Grid.Column="1" Content="Browse..." Click="BrowseEditorButton_Click" />
+            </Grid>
+
+            <!-- Row 9: Default download dir -->
+            <TextBlock Grid.Row="9" Grid.Column="0" Text="Default download directory" VerticalAlignment="Center" />
+            <Grid Grid.Row="9" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox x:Name="DefaultDownloadDirectoryTextBox" Grid.Column="0" />
+              <Button Grid.Column="1" Content="Browse..." Click="BrowseDefaultDownloadDirButton_Click" />
+            </Grid>
+
+            <!-- Row 10: Color mode -->
+            <TextBlock Grid.Row="10" Grid.Column="0" Text="Color mode" VerticalAlignment="Center" />
+            <ComboBox x:Name="ColorModeComboBox" Grid.Row="10" Grid.Column="1" Width="220" HorizontalAlignment="Left" />
+
+            <!-- Row 11: Settings storage -->
+            <TextBlock Grid.Row="11" Grid.Column="0" Text="Settings storage" VerticalAlignment="Top" Margin="0,6,0,0" />
+            <StackPanel Grid.Row="11" Grid.Column="1" Spacing="6">
+              <ComboBox x:Name="StorageLocationComboBox"
+                        Width="240"
+                        HorizontalAlignment="Left"
+                        SelectionChanged="StorageLocationComboBox_SelectionChanged" />
+              <Grid x:Name="CustomStoragePathPanel" ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="False">
+                <TextBox x:Name="CustomStoragePathTextBox" Grid.Column="0" PlaceholderText="Folder that holds Config" />
+                <Button Grid.Column="1" Content="Browse..." Click="BrowseStoragePathButton_Click" />
+              </Grid>
+            </StackPanel>
+
+            <!-- Row 12: Scheduled times -->
+            <TextBlock Grid.Row="12" Grid.Column="0" Text="Download all at" VerticalAlignment="Center" />
+            <TextBox x:Name="ScheduledTimesTextBox" Grid.Row="12" Grid.Column="1" PlaceholderText="e.g. 00:00 08:00 13:00 18:30" />
+
+            <!-- Row 13: Frequent interval -->
+            <TextBlock Grid.Row="13" Grid.Column="0" Text="Frequent check every (min)" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="FrequentCheckIntervalUpDown" Grid.Row="13" Grid.Column="1" Width="120" HorizontalAlignment="Left" Minimum="1" Maximum="1440" Increment="1" FormatString="0" />
+
+            <!-- Row 14: Run at startup -->
+            <CheckBox x:Name="RunAtStartupCheckBox"
+                      Grid.Row="14"
+                      Grid.Column="1"
+                      Content="Start with Windows, hidden in the notification area" />
+
+            <!-- Row 15: Update check -->
+            <TextBlock Grid.Row="15" Grid.Column="0" Text="Check for updates" VerticalAlignment="Center" />
+            <ComboBox x:Name="UpdateCheckComboBox" Grid.Row="15" Grid.Column="1" Width="220" HorizontalAlignment="Left" />
+
+            <!-- Row 16: Version -->
+            <TextBlock Grid.Row="16" Grid.Column="0" Text="Version" VerticalAlignment="Center" />
+            <StackPanel Grid.Row="16" Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+              <TextBlock x:Name="VersionValueTextBlock" VerticalAlignment="Center" />
+              <Button x:Name="CheckUpdateButton" Content="Check now" Click="CheckUpdateButton_Click" />
+            </StackPanel>
+          </Grid>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- Tab 2: AI Agent -->
+      <TabItem x:Name="AiAgentTabItem" Header="AI Agent">
+        <ScrollViewer Padding="4,10,12,6">
+          <Grid ColumnDefinitions="160,*"
+                RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                RowSpacing="10"
+                ColumnSpacing="12">
+            <!-- Row 0: Primary agent -->
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Primary agent" VerticalAlignment="Center" />
+            <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <ComboBox x:Name="AutoFixAgentComboBox"
+                        Grid.Column="0"
+                        HorizontalAlignment="Stretch"
+                        SelectionChanged="AutoFixAgentComboBox_SelectionChanged" />
+              <Button x:Name="RefreshAgentsButton"
+                      Grid.Column="1"
+                      Content="Refresh"
+                      Click="RefreshAgentsButton_Click" />
+            </Grid>
+
+            <!-- Row 1: Provider status hint -->
+            <TextBlock x:Name="AgentStatusTextBlock"
+                       Grid.Row="1"
+                       Grid.Column="1"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Foreground="{DynamicResource TextMutedBrush}" />
+
+            <!-- Row 2: Model -->
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Model" VerticalAlignment="Center" />
+            <ComboBox x:Name="AutoFixModelComboBox"
+                      Grid.Row="2"
+                      Grid.Column="1"
+                      IsEditable="True"
+                      HorizontalAlignment="Stretch"
+                      SelectionChanged="AutoFixModelComboBox_SelectionChanged"
+                      LostFocus="AutoFixModelComboBox_LostFocus" />
+
+            <!-- Row 3: Reasoning effort -->
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="Reasoning effort" VerticalAlignment="Center" />
+            <ComboBox x:Name="AutoFixEffortComboBox"
+                      Grid.Row="3"
+                      Grid.Column="1"
+                      Width="220"
+                      HorizontalAlignment="Left"
+                      SelectionChanged="AutoFixEffortComboBox_SelectionChanged" />
+
+            <!-- Row 4: Fallback order -->
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="Fallback order" VerticalAlignment="Top" Margin="0,6,0,0" />
+            <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <Border Grid.Column="0"
+                      BorderThickness="1"
+                      BorderBrush="{DynamicResource BorderBrushSoft}"
+                      CornerRadius="4"
+                      Height="148">
+                <ListBox x:Name="FallbackAgentsListBox" Padding="2" Background="{DynamicResource SurfaceBrush}">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem">
+                      <Setter Property="Padding" Value="6,2" />
+                      <Setter Property="MinHeight" Value="26" />
+                    </Style>
+                  </ListBox.Styles>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="local:FallbackAgentItem">
+                      <CheckBox Content="{Binding DisplayName}"
+                                IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                MinHeight="24"
+                                Margin="2,0" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Border>
+              <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Top">
+                <Button x:Name="FallbackUpButton" Content="Up" Width="64" HorizontalContentAlignment="Center" Click="FallbackUpButton_Click" />
+                <Button x:Name="FallbackDownButton" Content="Down" Width="64" HorizontalContentAlignment="Center" Click="FallbackDownButton_Click" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Row 5: Session timeout -->
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Session timeout" VerticalAlignment="Center" />
+            <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <NumericUpDown x:Name="AutoFixTimeoutUpDown" Width="120" Minimum="5" Maximum="720" Increment="5" FormatString="0" />
+              <TextBlock Text="minutes (5–720)" VerticalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+
+            <!-- Row 6: Repository to fix in -->
+            <TextBlock Grid.Row="6" Grid.Column="0" Text="Repository to fix in" VerticalAlignment="Center" />
+            <Grid Grid.Row="6" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox x:Name="AutoFixRepositoryTextBox"
+                       Grid.Column="0"
+                       PlaceholderText="Empty: the checkout this copy runs from" />
+              <Button Grid.Column="1" Content="Browse..." Click="BrowseAutoFixRepositoryButton_Click" />
+            </Grid>
+
+            <!-- Row 7: Shared JeekTools Providers card -->
+            <Border Grid.Row="7"
+                    Grid.Column="0"
+                    Grid.ColumnSpan="2"
+                    Padding="12"
+                    Margin="0,6,0,0"
+                    CornerRadius="6"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource BorderBrushSoft}"
+                    Background="{DynamicResource SubtleSurfaceBrush}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Shared JeekTools Providers" FontWeight="SemiBold" />
+                <TextBlock x:Name="SharedProvidersSummaryTextBlock"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource TextMutedBrush}" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ManageSharedProvidersButton"
+                          Content="Manage Shared Providers..."
+                          Click="ManageSharedProvidersButton_Click" />
+                  <Button x:Name="OpenSharedProvidersFolderButton"
+                          Content="Open Shared Folder"
+                          Click="OpenSharedProvidersFolderButton_Click" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

@@ -2,7 +2,15 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Layout;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using JeekTools;
+using JeekTools.Agents.Avalonia;
 using JeekTools.Mcp;
 using Microsoft.Extensions.Logging;
 using SoftwareCrawler.Models;
@@ -34,12 +42,12 @@ internal static class DebugMcpServer
         new ObjectGraphOptions
         {
             ResolveRoot = ResolveRoot,
-            RootNamesHelp = "App, MainForm, Settings, SettingsStore, Browser, Software",
+            RootNamesHelp = "App, MainForm, MainWindow, Settings, SettingsStore, Browser, Software",
             FindNamedChild = (target, name) =>
-                target is Control control
-                    ? FindDescendantByName(control, name)
+                target is Visual visual
+                    ? FindDescendantByName(visual, name)
                     : throw new InvalidOperationException(
-                        $"'#{name}' requires a Control; {target.GetType().Name} is not one."
+                        $"'#{name}' requires an Avalonia Visual; {target.GetType().Name} is not one."
                     ),
         }
     );
@@ -101,41 +109,31 @@ internal static class DebugMcpServer
 
     #region UI thread
 
-    // MainForm.Current rather than Application.OpenForms: a resident instance sits
-    // in the tray with its window hidden, and WinForms leaves hidden forms out of
-    // OpenForms, so looking there would find the browser host window instead.
-    private static Form? MainForm =>
-        SoftwareCrawler.MainForm.Current ?? Application.OpenForms.Cast<Form>().FirstOrDefault();
+    private static IReadOnlyList<Window> OpenWindows =>
+        Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
+            ? desktop.Windows
+            : [];
 
-    /// <summary>The main window as itself, for the tools that need more than <see cref="Form"/>.</summary>
-    private static MainForm? CrawlerForm => SoftwareCrawler.MainForm.Current;
+    private static Window? MainForm =>
+        SoftwareCrawler.MainWindow.Current ?? OpenWindows.FirstOrDefault();
+
+    /// <summary>The main window as itself, for the tools that need more than <see cref="Window"/>.</summary>
+    private static MainWindow? CrawlerForm => SoftwareCrawler.MainWindow.Current;
 
     /// <summary>
-    /// Marshals onto the UI thread through the main form, with a timeout so a
-    /// blocked UI thread fails the tool call instead of hanging the request.
+    /// Marshals onto the Avalonia UI thread, with a timeout so a blocked UI thread
+    /// fails the tool call instead of hanging the request.
     /// </summary>
-    private static Task<object?> InvokeOnUiThread(Func<object?> func)
+    private static async Task<object?> InvokeOnUiThread(Func<object?> func)
     {
-        var form = MainForm;
-        if (form is null || !form.IsHandleCreated || form.IsDisposed)
-            return Task.FromResult(func());
+        if (Dispatcher.UIThread.CheckAccess())
+            return func();
 
-        var completion = new TaskCompletionSource<object?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        form.BeginInvoke(() =>
-        {
-            try
-            {
-                completion.TrySetResult(func());
-            }
-            catch (Exception ex)
-            {
-                completion.TrySetException(ex);
-            }
-        });
-
-        return completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var invokeTask = Dispatcher.UIThread.InvokeAsync(func).GetTask();
+        var completed = await Task.WhenAny(invokeTask, Task.Delay(TimeSpan.FromSeconds(15)));
+        if (completed != invokeTask)
+            throw new TimeoutException("UI thread did not respond within 15 seconds.");
+        return await invokeTask;
     }
 
     #endregion
@@ -216,22 +214,24 @@ internal static class DebugMcpServer
     /// <summary>The object the "App" root resolves to: everything worth reaching from one place.</summary>
     private sealed class AppRoot
     {
+        private Window? _debugAgentProvidersWindow;
+
         /// <summary>
-        /// Open forms, with the main window first even when it is hidden in the
-        /// tray and therefore missing from Application.OpenForms.
+        /// Open windows, with the main window first even when it is hidden in the tray.
         /// </summary>
-        public IReadOnlyList<Form> Forms
+        public IReadOnlyList<Window> Forms
         {
             get
             {
-                var forms = Application.OpenForms.Cast<Form>().ToList();
-                if (DebugMcpServer.MainForm is { } main && !forms.Contains(main))
-                    forms.Insert(0, main);
-                return forms;
+                var windows = OpenWindows.ToList();
+                if (DebugMcpServer.MainForm is { } main && !windows.Contains(main))
+                    windows.Insert(0, main);
+                return windows;
             }
         }
 
-        public Form? MainForm => DebugMcpServer.MainForm;
+        public Window? MainForm => DebugMcpServer.MainForm;
+        public MainWindow? MainWindow => CrawlerForm;
         public BrowserObject Browser => BrowserObject.Browser;
         public AppSettings Settings => SettingsSingletonContainer.Settings;
         public SettingsService SettingsStore => SettingsSingletonContainer.SettingsStore;
@@ -272,79 +272,17 @@ internal static class DebugMcpServer
         public DownloadBatch? DownloadBatch => CrawlerForm?.DownloadBatch;
 
         /// <summary>Rows the grid is currently showing, to compare against the loaded list.</summary>
-        public int GridRowCount =>
-            MainForm is { } form
-            && form.Controls.Find("softwareListDataGridView", searchAllChildren: true)
-                .FirstOrDefault()
-                is DataGridView grid
-                ? grid.RowCount
-                : -1;
+        public int GridRowCount => CrawlerForm?.GridRowCount ?? -1;
 
         /// <summary>Names selected in the grid, in row order.</summary>
-        public IReadOnlyList<string> GridSelectedNames =>
-            MainForm is { } form
-            && form.Controls.Find("softwareListDataGridView", searchAllChildren: true)
-                .FirstOrDefault()
-                is DataGridView grid
-                ? grid.SelectedRows
-                    .Cast<DataGridViewRow>()
-                    .OrderBy(row => row.Index)
-                    .Select(row => (row.DataBoundItem as SoftwareItem)?.Name)
-                    .Where(name => !string.IsNullOrEmpty(name))
-                    .Cast<string>()
-                    .ToArray()
-                : [];
+        public IReadOnlyList<string> GridSelectedNames => CrawlerForm?.GridSelectedNames ?? [];
 
-        /// <summary>The name of the row currently at the top of the grid viewport.</summary>
-        public string? GridFirstDisplayedName
-        {
-            get
-            {
-                if (
-                    MainForm is not { } form
-                    || form.Controls.Find("softwareListDataGridView", searchAllChildren: true)
-                        .FirstOrDefault()
-                        is not DataGridView grid
-                )
-                    return null;
+        /// <summary>The name of the currently focused or first row in the grid.</summary>
+        public string? GridFirstDisplayedName => CrawlerForm?.GridFirstDisplayedName;
 
-                try
-                {
-                    var rowIndex = grid.FirstDisplayedScrollingRowIndex;
-                    return rowIndex >= 0 && rowIndex < grid.Rows.Count
-                        ? (grid.Rows[rowIndex].DataBoundItem as SoftwareItem)?.Name
-                        : null;
-                }
-                catch (InvalidOperationException)
-                {
-                    return null;
-                }
-            }
-        }
-
-        /// <summary>The row index currently at the top of the grid viewport.</summary>
-        public int GridFirstDisplayedRowIndex
-        {
-            get
-            {
-                if (
-                    MainForm is not { } form
-                    || form.Controls.Find("softwareListDataGridView", searchAllChildren: true)
-                        .FirstOrDefault()
-                        is not DataGridView grid
-                )
-                    return -1;
-
-                try
-                {
-                    return grid.FirstDisplayedScrollingRowIndex;
-                }
-                catch (InvalidOperationException)
-                {
-                    return -1;
-                }
-            }
-        }
+        /// <summary>The index of the selected row, or 0 when rows exist.</summary>
+        public int GridFirstDisplayedRowIndex =>
+            CrawlerForm is { GridRowCount: > 0 } ? 0 : -1;
 
         /// <summary>Per-machine settings held for names the loaded list does not contain.</summary>
         public IReadOnlyList<string> UnclaimedLocalSettings =>
@@ -521,29 +459,26 @@ internal static class DebugMcpServer
         public bool CleanUpLocalSettings() =>
             SoftwareManager.RemoveUnclaimedLocalSettings().GetAwaiter().GetResult();
 
-        /// <summary>
-        /// The open settings window, if any. Debug helpers show it modelessly
-        /// so the object graph stays reachable; the menu still uses ShowDialog.
-        /// </summary>
-        public SettingsForm? SettingsForm =>
-            Application.OpenForms.OfType<SettingsForm>().FirstOrDefault();
+        public SettingsWindow? SettingsForm =>
+            OpenWindows.OfType<SettingsWindow>().FirstOrDefault();
 
-        /// <summary>
-        /// Opens Settings as a modeless window so tools can inspect it. If it is
-        /// already open, brings that instance forward instead of creating another.
-        /// </summary>
+        public SettingsWindow? SettingsWindow => SettingsForm;
+
         public void OpenSettings()
         {
             if (SettingsForm is { } existing)
             {
-                if (existing.WindowState == FormWindowState.Minimized)
-                    existing.WindowState = FormWindowState.Normal;
+                if (existing.WindowState == WindowState.Minimized)
+                    existing.WindowState = WindowState.Normal;
                 existing.Activate();
                 return;
             }
 
-            var form = new SettingsForm();
-            form.Show(MainForm);
+            var window = new SettingsWindow();
+            if (MainForm is { IsVisible: true } owner)
+                window.Show(owner);
+            else
+                window.Show();
         }
 
         /// <summary>Opens the Settings window directly on the AI Agent tab.</summary>
@@ -556,39 +491,66 @@ internal static class DebugMcpServer
         /// <summary>Closes the settings window if it is open. False when none was.</summary>
         public bool CloseSettings()
         {
-            if (SettingsForm is not { } form)
+            if (SettingsForm is not { } window)
                 return false;
 
-            form.Close();
+            window.Close();
             return true;
         }
 
-        /// <summary>Currently open Shared Providers manager dialog, or null.</summary>
-        public AgentProvidersForm? AgentProvidersForm =>
-            Application.OpenForms.OfType<AgentProvidersForm>().FirstOrDefault();
+        /// <summary>Currently open Shared Providers window (hosting JeekTools.Agents.Avalonia.AgentConfigView), or null.</summary>
+        public Window? AgentProvidersForm => _debugAgentProvidersWindow;
 
-        /// <summary>Opens the Shared JeekTools Providers manager modelessly for inspection.</summary>
+        /// <summary>Opens the shared JeekTools AgentConfigView modelessly for inspection.</summary>
         public void OpenAgentProviders(string? initialProviderId = null)
         {
-            if (AgentProvidersForm is { } existing)
+            if (_debugAgentProvidersWindow is { } existing)
             {
-                if (existing.WindowState == FormWindowState.Minimized)
-                    existing.WindowState = FormWindowState.Normal;
+                if (existing.WindowState == WindowState.Minimized)
+                    existing.WindowState = WindowState.Normal;
                 existing.Activate();
                 return;
             }
 
-            var form = new AgentProvidersForm(initialProviderId);
-            form.Show(MainForm);
+            var (baseline, t3Ids) = AgentCatalogService.GetBaselineForEditor();
+            var view = new AgentConfigView { Strings = AgentConfigStrings.English };
+            view.Load(
+                AgentCatalogService.OpenSharedStore(),
+                baseline,
+                t3Ids,
+                defaultDiscoverT3Acp: true,
+                AgentCatalogService.ResolveDetectedPath,
+                initialProviderId
+            );
+
+            var window = new Window
+            {
+                Title = AgentConfigStrings.English.DialogTitle,
+                Icon = App.AppIcon,
+                Width = 960,
+                Height = 680,
+                Content = view,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            };
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_debugAgentProvidersWindow, window))
+                    _debugAgentProvidersWindow = null;
+            };
+            _debugAgentProvidersWindow = window;
+            if (MainForm is { IsVisible: true } owner)
+                window.Show(owner);
+            else
+                window.Show();
         }
 
-        /// <summary>Closes the Shared Providers manager if open.</summary>
+        /// <summary>Closes the Shared Providers window if open.</summary>
         public bool CloseAgentProviders()
         {
-            if (AgentProvidersForm is not { } form)
+            if (_debugAgentProvidersWindow is not { } window)
                 return false;
 
-            form.Close();
+            window.Close();
             return true;
         }
     }
@@ -599,27 +561,27 @@ internal static class DebugMcpServer
         name switch
         {
             "App" => Root,
-            "MainForm" => MainForm
-                ?? throw new InvalidOperationException("No form is open yet."),
+            "MainForm" or "MainWindow" => MainForm
+                ?? throw new InvalidOperationException("No window is open yet."),
             "Settings" => SettingsSingletonContainer.Settings,
             "SettingsStore" => SettingsSingletonContainer.SettingsStore,
             "Browser" => BrowserObject.Browser,
             "Software" => SoftwareManager.Items,
             _ => throw new InvalidOperationException(
-                $"Unknown root '{name}'. Available roots: App, MainForm, Settings, SettingsStore, Browser, Software."
+                $"Unknown root '{name}'. Available roots: App, MainForm, MainWindow, Settings, SettingsStore, Browser, Software."
             ),
         };
 
-    private static Control? FindDescendantByName(Control root, string name)
+    private static Control? FindDescendantByName(Visual root, string name)
     {
-        var queue = new Queue<Control>();
+        var queue = new Queue<Visual>();
         queue.Enqueue(root);
         while (queue.Count > 0)
         {
-            var control = queue.Dequeue();
-            if (control.Name == name)
+            var current = queue.Dequeue();
+            if (current is Control control && control.Name == name)
                 return control;
-            foreach (Control child in control.Controls)
+            foreach (var child in current.GetVisualChildren())
                 queue.Enqueue(child);
         }
 
@@ -660,10 +622,10 @@ internal static class DebugMcpServer
         sb.AppendLine();
         sb.AppendLine($"Software items loaded: {SoftwareManager.Items.Count}");
         sb.AppendLine(
-            "Open forms: "
+            "Open windows: "
                 + string.Join(
                     ", ",
-                    Application.OpenForms.Cast<Form>().Select(form => form.Name)
+                    OpenWindows.Select(w => string.IsNullOrWhiteSpace(w.Name) ? w.GetType().Name : w.Name)
                 )
         );
         return sb.ToString();
@@ -680,31 +642,33 @@ internal static class DebugMcpServer
 
         var text = await OnUiAsync(() =>
         {
-            if (Graph.Resolve(path) is not Control control)
-                throw new InvalidOperationException($"'{path}' is not a Control.");
+            if (Graph.Resolve(path) is not Visual visual)
+                throw new InvalidOperationException($"'{path}' is not an Avalonia Visual.");
 
             var sb = new StringBuilder();
-            Dump(control, 0);
+            Dump(visual, 0);
             return sb.ToString();
 
-            void Dump(Control current, int depth)
+            void Dump(Visual current, int depth)
             {
                 if (depth > maxDepth)
                     return;
 
+                var ctrl = current as Control;
+                var name = string.IsNullOrEmpty(ctrl?.Name) ? "(unnamed)" : ctrl.Name;
                 sb.Append(' ', depth * 2)
                     .Append(current.GetType().Name)
                     .Append(" Name=")
-                    .Append(current.Name.Length == 0 ? "(unnamed)" : current.Name)
+                    .Append(name)
                     .Append(" Visible=")
-                    .Append(current.Visible)
+                    .Append(current.IsVisible)
                     .Append(" Enabled=")
-                    .Append(current.Enabled)
+                    .Append(ctrl?.IsEnabled ?? true)
                     .Append(" Bounds=")
                     .Append(current.Bounds)
                     .AppendLine();
 
-                foreach (Control child in current.Controls)
+                foreach (var child in current.GetVisualChildren())
                     Dump(child, depth + 1);
             }
         });
@@ -718,15 +682,29 @@ internal static class DebugMcpServer
 
         var (bytes, width, height, label) = await OnUiAsync(() =>
         {
-            if (Graph.Resolve(path) is not Control control)
-                throw new InvalidOperationException($"'{path}' is not a Control.");
+            if (Graph.Resolve(path) is not Visual visual)
+                throw new InvalidOperationException($"'{path}' is not an Avalonia Visual.");
 
-            var size = control.Size;
-            using var bitmap = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height));
-            control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+            if (visual is Layoutable layoutable)
+                layoutable.UpdateLayout();
+
+            var topLevel = TopLevel.GetTopLevel(visual);
+            var scaling = topLevel?.RenderScaling ?? 1.0;
+            var dipWidth = visual is Window win ? win.ClientSize.Width : visual.Bounds.Width;
+            var dipHeight = visual is Window win2 ? win2.ClientSize.Height : visual.Bounds.Height;
+            var pixelSize = new PixelSize(
+                Math.Max(1, (int)Math.Ceiling(dipWidth * scaling)),
+                Math.Max(1, (int)Math.Ceiling(dipHeight * scaling))
+            );
+
+            using var bitmap = new RenderTargetBitmap(
+                pixelSize,
+                new Vector(96 * scaling, 96 * scaling)
+            );
+            bitmap.Render(visual);
             using var stream = new MemoryStream();
-            bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-            return (stream.ToArray(), bitmap.Width, bitmap.Height, path);
+            bitmap.Save(stream, PngBitmapEncoderOptions.Default);
+            return (stream.ToArray(), pixelSize.Width, pixelSize.Height, path);
         });
 
         return new JsonObject
@@ -981,7 +959,7 @@ internal static class DebugMcpServer
 
         var state = await OnUiAsync(() =>
         {
-            var core = Browser.WebView2?.CoreWebView2;
+            var core = Browser.CoreWebView2;
             return (
                 Url: core?.Source ?? "(browser not initialized)",
                 LoadEndedFor: Browser.LoadEndedFor,
@@ -1218,7 +1196,7 @@ internal static class DebugMcpServer
         return ToolText(await OnUiAsync(() => ScheduleStatusText(form)));
     }
 
-    private static string ScheduleStatusText(MainForm form)
+    private static string ScheduleStatusText(MainWindow form)
     {
         var sb = new StringBuilder();
 
@@ -1255,7 +1233,7 @@ internal static class DebugMcpServer
         }
 
         sb.AppendLine();
-        sb.AppendLine($"Window visible: {form.Visible}");
+        sb.AppendLine($"Window visible: {form.IsVisible}");
         sb.AppendLine($"Browser window shown: {form.IsBrowserWindowShown}");
         sb.AppendLine($"Batch running: {form.DownloadBatch.IsRunning}");
         sb.AppendLine(

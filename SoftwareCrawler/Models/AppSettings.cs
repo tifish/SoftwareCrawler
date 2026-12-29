@@ -3,6 +3,14 @@ using JeekTools;
 
 namespace SoftwareCrawler.Models;
 
+/// <summary>Application color theme preference (matches legacy WinForms enum names for seamless JSON compatibility).</summary>
+public enum AppColorMode
+{
+    System,
+    Classic,
+    Dark,
+}
+
 /// <summary>How often the app checks GitHub for a newer release.</summary>
 public enum UpdateCheckFrequency
 {
@@ -88,7 +96,7 @@ public class RoamingAppSettings
     public int TryClickInterval { get; set; } = 1;
     public int StartDownloadTimeout { get; set; } = 60;
     public int DownloadTimeout { get; set; } = 900;
-    public SystemColorMode ColorMode { get; set; } = SystemColorMode.System;
+    public AppColorMode ColorMode { get; set; } = AppColorMode.System;
     public bool CheckUpdateOnStartup { get; set; } = true;
     public UpdateCheckFrequency UpdateCheckFrequency { get; set; } = UpdateCheckFrequency.Daily;
 
@@ -234,7 +242,7 @@ public class AppSettings
         get => Roaming.DownloadTimeout;
         set => Roaming.DownloadTimeout = value;
     }
-    public SystemColorMode ColorMode
+    public AppColorMode ColorMode
     {
         get => Roaming.ColorMode;
         set => Roaming.ColorMode = value;

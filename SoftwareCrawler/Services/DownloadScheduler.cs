@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Avalonia.Threading;
 using JeekTools;
 using Microsoft.Extensions.Logging;
 using ZLogger;
@@ -54,7 +55,7 @@ public sealed class DownloadScheduler
     private readonly Func<ScheduledRunKind, IReadOnlyList<SoftwareItem>, Task> _runAsync;
     private readonly Func<bool> _isBatchRunning;
 
-    private System.Windows.Forms.Timer? _timer;
+    private DispatcherTimer? _timer;
     private bool _isRunning;
     private DateTime? _lastFullRun;
     private DateTime? _lastFrequentRun;
@@ -90,7 +91,7 @@ public sealed class DownloadScheduler
         // interval away, so startup and the first crawl do not pile up.
         _lastFrequentRun = now;
 
-        _timer = new System.Windows.Forms.Timer { Interval = (int)TickInterval.TotalMilliseconds };
+        _timer = new DispatcherTimer { Interval = TickInterval };
         _timer.Tick += (_, _) => _ = TickAsync();
         _timer.Start();
 
@@ -104,7 +105,6 @@ public sealed class DownloadScheduler
     public void Stop()
     {
         _timer?.Stop();
-        _timer?.Dispose();
         _timer = null;
     }
 

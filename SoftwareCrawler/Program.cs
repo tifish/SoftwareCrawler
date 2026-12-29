@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Text;
+using Avalonia;
 using JeekTools;
 using JeekTools.Update;
 using Microsoft.Extensions.Logging;
@@ -12,9 +13,6 @@ static class Program
 {
     private static readonly ILogger Log = LogManager.CreateLogger(nameof(Program));
 
-    /// <summary>
-    ///     The main entry point for the application.
-    /// </summary>
     [STAThread]
     public static void Main(string[] args)
     {
@@ -60,6 +58,7 @@ static class Program
             Console.WriteLine(parseResult.Errors[0].Message);
             return;
         }
+
         var downloadAll = parseResult.GetValue(downloadAllOption);
         var autoClose = parseResult.GetValue(autoCloseOption);
         var forceClose = parseResult.GetValue(forceCloseOption);
@@ -108,48 +107,22 @@ static class Program
         // Only Debug builds actually listen; the call is a no-op otherwise.
         DebugMcpServer.Start();
 
-        // To customize application configuration such as set high DPI settings or default font,
-        // see https://aka.ms/applicationconfiguration.
-        ApplicationConfiguration.Initialize();
-        Application.SetColorMode(Settings.ColorMode);
-        var mainForm = new MainForm();
+        App.LaunchOptions = new AppLaunchOptions(downloadAll, autoClose, forceClose, tray);
 
-        // A plain launch is resident: it keeps the tray icon and runs both schedules.
-        // --download-all is the one-shot shape and stays exactly as it was.
-        mainForm.ConfigureResidentMode(resident: !downloadAll, startHidden: tray);
-
-        Application.Idle += ApplicationOnIdle;
-        Application.Run(mainForm);
-
-        AutoFixService.Shutdown();
-        DebugMcpServer.Stop();
-        ConfigChangeMonitor.Stop();
-        Log.ZLogInformation($"Program ends");
-        LogManager.Shutdown();
-        return;
-
-        async void ApplicationOnIdle(object? sender, EventArgs e)
+        try
         {
-            try
-            {
-                Application.Idle -= ApplicationOnIdle;
-
-                // A tray start never shows the form, so Load never fires and nothing
-                // would build the browser or start the scheduler.
-                await mainForm.EnsureInitializedAsync();
-
-                if (downloadAll)
-                {
-                    var success = await mainForm.DownloadAll();
-                    if (forceClose || (success && autoClose))
-                        mainForm.Close();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.ZLogError(ex, $"An error occurred in ApplicationOnIdle");
-                MessageBox.Show(ex.Message, "", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        finally
+        {
+            AutoFixService.Shutdown();
+            DebugMcpServer.Stop();
+            ConfigChangeMonitor.Stop();
+            Log.ZLogInformation($"Program ends");
+            LogManager.Shutdown();
         }
     }
+
+    public static AppBuilder BuildAvaloniaApp() =>
+        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz().LogToTrace();
 }

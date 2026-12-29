@@ -1,0 +1,70 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SoftwareCrawler.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="SurfaceAltBrush" Color="#FFF6F8FB" />
+          <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFFFF" />
+          <SolidColorBrush x:Key="SubtleSurfaceBrush" Color="#FFEFF3F8" />
+          <SolidColorBrush x:Key="BorderBrushSoft" Color="#FFD5DCE6" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FF0F172A" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#FF5B6472" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#FF0067C0" />
+          <SolidColorBrush x:Key="SuccessBrush" Color="#FF16A34A" />
+          <SolidColorBrush x:Key="WarningBrush" Color="#FFD97706" />
+          <SolidColorBrush x:Key="DangerBrush" Color="#FFDC2626" />
+          <SolidColorBrush x:Key="DangerSoftBrush" Color="#1ADC2626" />
+          <SolidColorBrush x:Key="StatusSuccessBrush" Color="#FF047857" />
+          <SolidColorBrush x:Key="StatusFailedBrush" Color="#FFDC2626" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="SurfaceAltBrush" Color="#FF16181C" />
+          <SolidColorBrush x:Key="SurfaceBrush" Color="#FF1F232A" />
+          <SolidColorBrush x:Key="SubtleSurfaceBrush" Color="#FF262B34" />
+          <SolidColorBrush x:Key="BorderBrushSoft" Color="#FF323844" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFF1F5F9" />
+          <SolidColorBrush x:Key="TextMutedBrush" Color="#FF9DA5B4" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#FF4CC2FF" />
+          <SolidColorBrush x:Key="SuccessBrush" Color="#FF34D399" />
+          <SolidColorBrush x:Key="WarningBrush" Color="#FFF59E0B" />
+          <SolidColorBrush x:Key="DangerBrush" Color="#FFEF4444" />
+          <SolidColorBrush x:Key="DangerSoftBrush" Color="#24EF4444" />
+          <SolidColorBrush x:Key="StatusSuccessBrush" Color="#FF4ADE80" />
+          <SolidColorBrush x:Key="StatusFailedBrush" Color="#FFF87171" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
+
+    <!-- Windows desktop font rule: prefer Microsoft YaHei UI for Chinese/mixed text -->
+    <Style Selector="Window">
+      <Setter Property="FontFamily" Value="Microsoft YaHei UI, Microsoft YaHei, Segoe UI, sans-serif" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <Style Selector=":is(Control)">
+      <Setter Property="ScrollViewer.AllowAutoHide" Value="False" />
+    </Style>
+    <Style Selector=":is(ScrollBar)">
+      <Setter Property="AllowAutoHide" Value="False" />
+    </Style>
+    <Style Selector=":is(DataGrid)[(ScrollViewer.AllowAutoHide)=False] /template/ DataGridRowsPresenter#PART_RowsPresenter">
+      <Setter Property="Grid.RowSpan" Value="1" />
+      <Setter Property="Grid.ColumnSpan" Value="2" />
+    </Style>
+    <Style Selector=":is(DataGrid)[(ScrollViewer.AllowAutoHide)=False] /template/ DataGridColumnHeadersPresenter#PART_ColumnHeadersPresenter">
+      <Setter Property="Grid.ColumnSpan" Value="1" />
+    </Style>
+    <Style Selector=":is(DataGrid) /template/ ScrollBar">
+      <Setter Property="LargeChange" Value="{Binding $self.ViewportSize}" />
+    </Style>
+  </Application.Styles>
+</Application>

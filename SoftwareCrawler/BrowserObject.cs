@@ -6,17 +6,10 @@ using System.Text.RegularExpressions;
 using JeekTools;
 using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
 using ZLogger;
 using Timer = System.Threading.Timer;
 
 namespace SoftwareCrawler;
-
-public enum BrowserType
-{
-    OffScreen,
-    WinForms,
-}
 
 public class BrowserObject
 {
@@ -24,7 +17,9 @@ public class BrowserObject
 
     public static BrowserObject Browser { get; } = new();
 
-    public WebView2 WebView2 = null!;
+    private CoreWebView2Controller? _controller;
+
+    public CoreWebView2? CoreWebView2 { get; private set; }
 
     /// <summary>The WebView2 profile folder actually in use. Diagnostics only.</summary>
     public string UserDataFolder { get; private set; } = "";
@@ -33,7 +28,7 @@ public class BrowserObject
     private readonly Dictionary<string, CoreWebView2Frame> _frames = new();
 
     private string _proxyServer = "";
-    private Control? _hostForm;
+    private BrowserHostWindow? _hostWindow;
     private CoreWebView2Environment? _environment;
 
     /// <summary>The browser process the current WebView2 runs on; 0 when there is none.</summary>
@@ -42,10 +37,10 @@ public class BrowserObject
     /// <summary>The <c>--proxy-server</c> argument the current WebView2 was created with.</summary>
     public string CurrentProxy => _proxyServer;
 
-    public async Task Init(Control? parentForm = null, string proxyServer = "")
+    public async Task Init(BrowserHostWindow? hostWindow = null, string proxyServer = "")
     {
-        if (parentForm != null)
-            _hostForm = parentForm;
+        if (hostWindow != null)
+            _hostWindow = hostWindow;
 
         _hasDownloadCancelled = false;
         _proxyServer = proxyServer.Trim();
@@ -56,7 +51,7 @@ public class BrowserObject
         {
             try
             {
-                await CreateWebView2Async(_hostForm);
+                await CreateWebView2Async(_hostWindow);
                 return;
             }
             catch (Exception ex) when (attempt < 8)
@@ -71,29 +66,20 @@ public class BrowserObject
         throw lastError ?? new InvalidOperationException("WebView2 failed to start.");
     }
 
-    private async Task CreateWebView2Async(Control? parentForm)
+    private async Task CreateWebView2Async(BrowserHostWindow? hostWindow)
     {
-        var webView2 = new WebView2();
+        if (hostWindow is null)
+            throw new InvalidOperationException("A BrowserHostWindow is required to host WebView2.");
 
-        if (parentForm != null)
-        {
-            webView2.Parent = parentForm;
-            webView2.Dock = DockStyle.Fill;
-            parentForm.Show();
-        }
-
-        WebView2 = webView2;
+        var hwnd = hostWindow.EnsureShownForWebView2();
+        if (hwnd == IntPtr.Zero)
+            throw new InvalidOperationException("BrowserHostWindow did not provide a native HWND.");
 
         // Build command line arguments
         List<string> args =
         [
             "--safebrowsing-disable-download-protection",
             "--disable-features=SafetyTipUI,SafetyCheck,InsecureDownloadWarnings,DownloadBubble,DownloadBubbleV2",
-            // "--safebrowsing-disable-extension-blacklist",
-            // "--no-sandbox",
-            // "--disable-web-security",
-            // "--allow-running-insecure-content",
-            // "--disable-popup-blocking",
         ];
         if (!string.IsNullOrWhiteSpace(_proxyServer))
         {
@@ -113,24 +99,28 @@ public class BrowserObject
         );
         _environment = environment;
 
-        await WebView2.EnsureCoreWebView2Async(environment);
+        var controller = await environment.CreateCoreWebView2ControllerAsync(hwnd);
+        hostWindow.AttachController(controller);
+        _controller = controller;
+        var core = controller.CoreWebView2;
+        CoreWebView2 = core;
 
         // Remembered for the next restart: the profile stays claimed until this browser is
         // gone, and a proxy change cannot open the profile again before then.
-        _browserProcessId = (int)WebView2.CoreWebView2.BrowserProcessId;
+        _browserProcessId = (int)core.BrowserProcessId;
 
         // Configure settings
-        WebView2.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-        WebView2.CoreWebView2.Settings.AreDevToolsEnabled = true;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+        core.Settings.AreDevToolsEnabled = true;
 
         // Setup event handlers
-        WebView2.CoreWebView2.NavigationStarting += WebView2OnNavigationStarting;
-        WebView2.CoreWebView2.SourceChanged += WebView2OnSourceChanged;
-        WebView2.CoreWebView2.DOMContentLoaded += WebView2OnDomContentLoaded;
-        WebView2.CoreWebView2.NavigationCompleted += WebView2OnNavigationCompleted;
-        WebView2.CoreWebView2.DownloadStarting += WebView2OnDownloadStarting;
-        WebView2.CoreWebView2.NewWindowRequested += WebView2OnNewWindowRequested;
-        WebView2.CoreWebView2.FrameCreated += WebView2OnFrameCreated;
+        core.NavigationStarting += WebView2OnNavigationStarting;
+        core.SourceChanged += WebView2OnSourceChanged;
+        core.DOMContentLoaded += WebView2OnDomContentLoaded;
+        core.NavigationCompleted += WebView2OnNavigationCompleted;
+        core.DownloadStarting += WebView2OnDownloadStarting;
+        core.NewWindowRequested += WebView2OnNewWindowRequested;
+        core.FrameCreated += WebView2OnFrameCreated;
 
         // Setup DevTools Protocol to capture response headers
         await SetupDevToolsProtocolForResponseHeaders();
@@ -139,7 +129,7 @@ public class BrowserObject
         await SetupDevToolsProtocolForPageLifecycle();
 
         // Navigate to blank page
-        WebView2.CoreWebView2.Navigate("about:blank");
+        core.Navigate("about:blank");
         await Task.Delay(100); // Give it time to navigate
     }
 
@@ -153,14 +143,14 @@ public class BrowserObject
     {
         proxyServer = proxyServer.Trim();
         if (
-            WebView2?.CoreWebView2 != null
+            CoreWebView2 != null
             && string.Equals(_proxyServer, proxyServer, StringComparison.OrdinalIgnoreCase)
         )
             return;
 
         Log.ZLogInformation($"Switching WebView2 proxy from '{_proxyServer}' to '{proxyServer}'");
         await ShutdownAsync();
-        await Init(_hostForm, proxyServer);
+        await Init(_hostWindow, proxyServer);
     }
 
     private void ResetRuntimeState()
@@ -177,20 +167,29 @@ public class BrowserObject
         _frames.Clear();
     }
 
-    private async Task ShutdownAsync()
+    public async Task ShutdownAsync()
     {
-        var webView = WebView2;
-        WebView2 = null!;
+        var controller = _controller;
+        _controller = null;
+        CoreWebView2 = null;
+        _hostWindow?.DetachController();
         ResetRuntimeState();
 
         var browserProcessId = _browserProcessId;
         _browserProcessId = 0;
         _environment = null;
 
-        webView?.Dispose();
+        try
+        {
+            controller?.Close();
+        }
+        catch
+        {
+            // Ignore close errors during shutdown.
+        }
 
         // The browser holds the profile until the last COM reference to it is gone, and a
-        // disposed control leaves those to their finalizers. Collecting has to come before
+        // closed controller leaves those to their finalizers. Collecting has to come before
         // the wait: after it, the wait is what the finalizers were waiting out.
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -311,7 +310,7 @@ public class BrowserObject
         {
             try
             {
-                return WebView2?.Source?.ToString() ?? string.Empty;
+                return CoreWebView2?.Source ?? string.Empty;
             }
             catch
             {
@@ -353,7 +352,7 @@ public class BrowserObject
         // "quiet since the swap" is what tells us the new page has finished arriving.
         Volatile.Write(ref _networkQuietSinceTicks, 0);
         Volatile.Write(ref _navigatedInPlaceTicks, DateTime.UtcNow.Ticks);
-        Log.ZLogDebug($"Page swapped in place: {WebView2.Source}");
+        Log.ZLogDebug($"Page swapped in place: {CoreWebView2?.Source}");
     }
 
     /// <summary>
@@ -369,7 +368,7 @@ public class BrowserObject
         // The document is parsed and scriptable from here on. NavigationCompleted only
         // comes after every image, ad and tracker finished, which crawling does not need
         // to wait for - whether the click target is usable is decided by probing it.
-        if (IsCurrentNavigation(e.NavigationId) && WebView2.Source.ToString() != "about:blank")
+        if (IsCurrentNavigation(e.NavigationId) && CoreWebView2?.Source != "about:blank")
             _navigationCompletedTaskCompletionSource?.TrySetResult(true);
     }
 
@@ -378,14 +377,14 @@ public class BrowserObject
         CoreWebView2NavigationCompletedEventArgs e
     )
     {
-        // EnsureProxy nulls this control before disposing it. A navigation that was
+        // EnsureProxy nulls CoreWebView2 before closing the controller. A navigation that was
         // still finishing — the reset we are falling back from — can complete on the
-        // old control, and reading Source then would throw.
-        var webView = WebView2;
-        if (webView?.CoreWebView2 == null)
+        // old controller, and reading Source then would throw.
+        var core = CoreWebView2;
+        if (core == null)
             return;
 
-        if (!IsCurrentNavigation(e.NavigationId) || webView.Source.ToString() == "about:blank")
+        if (!IsCurrentNavigation(e.NavigationId) || core.Source == "about:blank")
             return;
 
         // A failed navigation is still the end of one. Treating only success as "loaded"
@@ -400,7 +399,7 @@ public class BrowserObject
             if (LastNavigationError.Length == 0 || status != "ConnectionAborted")
                 LastNavigationError = status;
 
-            Log.ZLogDebug($"Navigation ended with {e.WebErrorStatus}: {webView.Source}");
+            Log.ZLogDebug($"Navigation ended with {e.WebErrorStatus}: {core.Source}");
         }
 
         Volatile.Write(ref _loadEndedTicks, DateTime.UtcNow.Ticks);
@@ -457,23 +456,23 @@ public class BrowserObject
     {
         try
         {
-            await WebView2.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.enable", "{}");
-            await WebView2.CoreWebView2.CallDevToolsProtocolMethodAsync(
+            await CoreWebView2!.CallDevToolsProtocolMethodAsync("Page.enable", "{}");
+            await CoreWebView2!.CallDevToolsProtocolMethodAsync(
                 "Page.setLifecycleEventsEnabled",
                 """{"enabled":true}"""
             );
 
-            var frameTree = await WebView2.CoreWebView2.CallDevToolsProtocolMethodAsync(
+            var frameTree = await CoreWebView2!.CallDevToolsProtocolMethodAsync(
                 "Page.getFrameTree",
                 "{}"
             );
             _mainFrameId = ReadMainFrameId(frameTree);
 
-            WebView2
-                .CoreWebView2.GetDevToolsProtocolEventReceiver("Page.frameNavigated")
+            CoreWebView2!
+                .GetDevToolsProtocolEventReceiver("Page.frameNavigated")
                 .DevToolsProtocolEventReceived += OnPageFrameNavigated;
-            WebView2
-                .CoreWebView2.GetDevToolsProtocolEventReceiver("Page.lifecycleEvent")
+            CoreWebView2!
+                .GetDevToolsProtocolEventReceiver("Page.lifecycleEvent")
                 .DevToolsProtocolEventReceived += OnPageLifecycleEvent;
         }
         catch (Exception ex)
@@ -579,13 +578,13 @@ public class BrowserObject
     {
         // Prevent popup windows and navigate to the target URL in the same window
         e.Handled = true;
-        _referer = WebView2.Source.ToString();
+        _referer = CoreWebView2?.Source ?? string.Empty;
         if (DownloadNavigationInterceptor?.Invoke(e.Uri) == true)
         {
             Log.ZLogDebug($"Intercepted popup navigation for HEAD precheck: {e.Uri}");
             return;
         }
-        WebView2.CoreWebView2.Navigate(e.Uri);
+        CoreWebView2?.Navigate(e.Uri);
     }
 
     #endregion
@@ -621,10 +620,10 @@ public class BrowserObject
         try
         {
             // Enable Network domain to intercept network events
-            await WebView2.CoreWebView2.CallDevToolsProtocolMethodAsync("Network.enable", "{}");
+            await CoreWebView2!.CallDevToolsProtocolMethodAsync("Network.enable", "{}");
 
             // Subscribe to Network.responseReceived event
-            var receiver = WebView2.CoreWebView2.GetDevToolsProtocolEventReceiver(
+            var receiver = CoreWebView2!.GetDevToolsProtocolEventReceiver(
                 "Network.responseReceived"
             );
             receiver.DevToolsProtocolEventReceived += OnNetworkResponseReceived;
@@ -1042,7 +1041,7 @@ public class BrowserObject
         // Disable beforeunload event handlers to prevent "leave site" confirmation dialog
         try
         {
-            await WebView2.CoreWebView2.ExecuteScriptAsync(
+            await CoreWebView2!.ExecuteScriptAsync(
                 "window.onbeforeunload = null; "
                     + "document.querySelectorAll('*').forEach(el => el.onbeforeunload = null);"
             );
@@ -1059,7 +1058,7 @@ public class BrowserObject
     public async Task Load(string url)
     {
         PrepareLoadEvents();
-        WebView2.CoreWebView2.Navigate(url);
+        CoreWebView2!.Navigate(url);
         await Task.Delay(100); // Give navigation time to start
     }
 
@@ -1168,7 +1167,7 @@ public class BrowserObject
             }
             else
             {
-                json = await WebView2.CoreWebView2.ExecuteScriptAsync(script);
+                json = await CoreWebView2!.ExecuteScriptAsync(script);
             }
 
             LastJavascriptError = "";
@@ -1213,7 +1212,7 @@ public class BrowserObject
                 return await ExecuteScriptInFrame(script, frameName);
             }
 
-            var result = await WebView2.CoreWebView2.ExecuteScriptAsync(script);
+            var result = await CoreWebView2!.ExecuteScriptAsync(script);
             LastJavascriptError = "";
             return true;
         }
@@ -1298,19 +1297,19 @@ public class BrowserObject
         // Cancel is reachable before Init has run - the menu item during startup,
         // a batch driven by the debug tools - and there is nothing to navigate
         // away from until then. The flags above are what matters in that case.
-        WebView2?.CoreWebView2?.Navigate("about:blank");
+        CoreWebView2?.Navigate("about:blank");
     }
 
     public void ShowDevTools()
     {
-        WebView2.CoreWebView2.OpenDevToolsWindow();
+        CoreWebView2?.OpenDevToolsWindow();
     }
 
     public Task ClearCookies()
     {
         // DeleteAllCookies is an atomic, fast call. Looping over GetCookiesAsync +
         // DeleteCookie can block the UI thread when there are hundreds of cookies.
-        WebView2.CoreWebView2.CookieManager.DeleteAllCookies();
+        CoreWebView2?.CookieManager.DeleteAllCookies();
         return Task.CompletedTask;
     }
 }

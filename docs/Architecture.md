@@ -14,13 +14,13 @@
 - **常驻**：默认形态。窗口可以收进通知区域，程序自己按两套时间表跑（`DownloadScheduler`）；`--tray` 直接以隐藏窗口启动，开机启动项用的就是它。
 - **无人值守（一次性）**：`SoftwareCrawler.exe --download-all --auto-close`，跑完就退。
 
-技术栈：.NET 10 / WinForms / WebView2（Chromium），Windows 专用，非自包含发布（依赖桌面运行时）。
+技术栈：.NET 10 / Avalonia 12 / WebView2（`CoreWebView2Controller`），Windows 专用，非自包含发布（依赖桌面运行时）。
 
 ## 2. 解决方案结构
 
 ```
 SoftwareCrawler.slnx
-├── SoftwareCrawler/            WinForms 主程序
+├── SoftwareCrawler/            Avalonia 主程序
 ├── JeekTools.NET/              共享库（git submodule，多个应用复用）
 ├── Tools/SoftwareCrawlerMcp/   stdio MCP 适配器，发布到 bin/SoftwareCrawlerMcp.exe，仅开发期使用
 └── Tests/SoftwareCrawler.Tests/ xunit 测试，覆盖不依赖 UI 的逻辑
@@ -33,7 +33,7 @@ SoftwareCrawler.slnx
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
 | 入口 | `Program.cs` | 命令行解析、日志、watcher、MCP、启动主窗体 |
-| UI | `MainForm.cs` / `SettingsForm.cs` / `SearchForm.cs` | 表格绑定、菜单动作、设置对话框、查找 |
+| UI | `App.axaml` / `MainWindow.axaml(.cs)` / `SettingsWindow.axaml(.cs)` / `SearchWindow.axaml(.cs)` / `BrowserHostWindow.cs` | 主题与字体、表格绑定、菜单动作、设置对话框（复用 `JeekTools.Agents.Avalonia`）、查找、WebView2 宿主窗口 |
 | 领域 | `SoftwareItem.cs` | 一个软件的配方、序列化，以及绑定到表格的运行状态 |
 | 领域 | `DownloadBatch.cs` | 一批条目的顺序、重置、取消标志；不认识窗体 |
 | 领域 | `ScriptEditSession.cs` | 脚本在临时 `.js` 文件与 1..5 槽之间的往返 |
@@ -63,20 +63,20 @@ SoftwareCrawler.slnx
 
 **单实例**：同目录的两个实例共用 `Cache` 这一份 WebView2 profile，而 profile 认启动参数——别的进程用不同 `--proxy-server` 占着时，需要代理的条目连浏览器都建不起来（`0x8007139F`），夜里那批走代理的条目会全军覆没，不走代理的却毫发无损。占位用的是 `Cache\instance.lock`（`FileOptions.DeleteOnClose` 独占打开，内容是 pid）而不是互斥体：文件锁跨得过桌面会话与计划任务会话的边界，不需要 `Global\` 内核对象那份权限，进程一死锁就没了。交互式启动被挡下时会把已在跑的那个窗口提到前台，`--download-all` 则安静退出——无人值守时段弹个对话框会把计划任务永远挂在那儿。不同 worktree 各有各的 `bin`，互不影响。
 
-初始化在 `MainForm.InitializeAsync`：创建一个**独立的宿主窗体**（`BrowserHostForm`）承载 WebView2（爬取时可见的浏览器窗口不是主窗口的一部分），`Browser.Init` 完成后 `Reload()` 读清单绑定表格，然后启动更新检查定时器与调度器。
+初始化在 `MainWindow.InitializeAsync`：创建一个**独立的宿主窗口**（`BrowserHostWindow`）通过 HWND 承载原生 `CoreWebView2Controller`（爬取时可见的浏览器窗口不是主窗口的一部分），`Browser.Init` 完成后 `Reload()` 读清单绑定表格，然后启动更新检查定时器与调度器。
 
 它**不能只挂在 `OnLoad` 上**：托盘启动的窗体从不显示，也就从不触发 Load，浏览器和调度器都建不起来。所以入口是幂等的 `EnsureInitializedAsync()`，`OnLoad` 和 `Application.Idle` 各调一次，谁先到算谁的。
 
 `--download-all` 的执行时机在 `Application.Idle` 第一次触发时，且 `DownloadAll()` 内部会 `await _onLoadTaskCompletionSource.Task` 等浏览器就绪，因此不会与初始化竞态。
 
-**隐藏启动的两个坑**（都在 `MainForm.Resident.cs`）：
+**隐藏启动的两个要点**（都在 `MainWindow.Resident.cs` 与 `App.axaml.cs`）：
 
-- `Application.Run` 无条件把主窗体设为可见，所以 `SetVisibleCore` 要吃掉第一次 Show。但吃掉之后必须**手动 `CreateHandle()`**——否则窗体没有句柄，而 WinForms 只把可见窗体放进 `Application.OpenForms`，调试通道按老办法查找就会摸到 `BrowserHostForm` 或者什么都找不到。查找主窗口一律走 `MainForm.Current`。
-- 浏览器宿主窗口在后台是**移到屏幕外**，不是 `Hide()`。Chromium 会节流它认为不可见的窗口的定时器和渲染，而页面就绪判定恰恰依赖脚本按正常速度跑完。`BrowserHostForm` 同时关掉了任务栏条目并重写 `ShowWithoutActivation`，后台跑的时候不会把焦点从用户手里抢走。
+- 常驻模式使用 `ShutdownMode.OnExplicitShutdown`，`--tray` 启动时不调用主窗口 `Show()`，直接通过 `Dispatcher.UIThread.Post` 触发 `EnsureInitializedAsync()` 完成初始化；查找主窗口一律走 `MainWindow.Current`。
+- 浏览器宿主窗口在后台是**移到屏幕外**，不是 `Hide()`。Chromium 会节流它认为不可见的窗口的定时器和渲染，而页面就绪判定恰恰依赖脚本按正常速度跑完。`BrowserHostWindow` 关闭任务栏条目并设置 `ShowActivated = false`，后台跑的时候不会抢焦点。
 
-**浏览器窗口的显示归主界面那个按钮管**（`MainForm.Resident.cs`）：它是个开关，按当前状态在 "Show browser" 与 "Hide browser" 之间换标题，点一下把浏览器摆到屏幕上，再点一下挪回屏幕外。位置由两个条件相与决定：用户要不要看（`_browserWanted`）**且**主窗口在用。所以后台轮次绝不会在屏幕上支起一个浏览器，从托盘打开主窗口也不会顺带把它拽出来；收回托盘时它自己跟着退场，再打开时回到用户上次的选择。`_browserWanted` 的初值取决于启动方式：普通启动为真（保持配方维护者一直以来看得见浏览器的习惯），`--tray` 启动为假。
+**浏览器窗口的显示归主界面那个按钮管**（`MainWindow.Resident.cs`）：它是个开关，按当前状态在 "Show browser" 与 "Hide browser" 之间换标题，点一下把浏览器摆到屏幕上，再点一下挪回屏幕外。位置由两个条件相与决定：用户要不要看（`_browserWanted`）**且**主窗口在用。所以后台轮次绝不会在屏幕上支起一个浏览器，从托盘打开主窗口也不会顺带把它拽出来；收回托盘时它自己跟着退场，再打开时回到用户上次的选择。`_browserWanted` 的初值取决于启动方式：普通启动为真（保持配方维护者一直以来看得见浏览器的习惯），`--tray` 启动为假。
 
-`BrowserHostForm` **拦截用户关闭**：点它的 X 只是报一个 `HideRequested` 让主窗体把它挪走。真让它关掉会连 WebView2 一起销毁，本次会话后面所有下载都完了——加了 "Show browser" 这个入口之后，用户去点那个 X 的概率只会更高。
+`BrowserHostWindow` **拦截用户关闭**：点它的 X 只是报一个 `HideRequested` 让主窗口把它挪走。真让它关掉会连 WebView2 一起销毁，本次会话后面所有下载都完了——加了 "Show browser" 这个入口之后，用户去点那个 X 的概率只会更高。
 
 ## 4. 爬取配方：SoftwareItem
 
@@ -100,7 +100,7 @@ SoftwareCrawler.slnx
 
 三层各管一件事：`DownloadBatch.RunAsync()` 管一批（顺序、开跑前统一 `ResetStatus`、取消标志），`SoftwareItem.Download()` 是重试外壳（含串行闸门），`DownloadPipeline.RunAsync()` 是一次完整尝试。
 
-`DownloadBatch` 由 `MainForm.DownloadBatch` 持有，但不引用任何 UI 类型——菜单、快捷键和调试工具驱动的是同一个实例，所以取消能落到当前那一项上，无论是谁起的头。窗体只补它独有的两件事（`RunBatchAsync`）：等 `OnLoad` 把浏览器建好，以及运行期间锁住菜单项。测试注入自己的下载委托，因此批量的顺序与取消语义能脱离浏览器验证（`Tests/SoftwareCrawler.Tests/DownloadBatchTests.cs`）。
+`DownloadBatch` 由 `MainWindow.DownloadBatch` 持有，但不引用任何 UI 类型——菜单、快捷键和调试工具驱动的是同一个实例，所以取消能落到当前那一项上，无论是谁起的头。窗口只补它独有的两件事（`RunBatchAsync`）：等初始化把浏览器建好，以及运行期间锁住菜单项。测试注入自己的下载委托，因此批量的顺序与取消语义能脱离浏览器验证（`Tests/SoftwareCrawler.Tests/DownloadBatchTests.cs`）。
 
 `SoftwareItem.Download()` 是重试外壳（含串行闸门），`DownloadPipeline.RunAsync()` 是一次完整尝试——每次尝试新建一个 `DownloadPipeline`，那一趟的中间状态（建议文件名、大小、时间戳、目标路径、暂存路径）就是它的字段。其结果只有三种：`Succeeded` / `FailedAndRetry` / `FailedAndNoRetry`。重试次数来自 `Settings.DownloadRetryCount`，间隔 `DownloadRetryInterval` 秒。**只有可能是瞬时故障的错误才标记重试**（点击失败、脚本失败、超时、HTTP 非 2xx、字节数不足）；目录创建失败、文件名不合法、复制失败一律不重试。浏览器这条路在等下载开始时，若导航以 ConnectionReset、CannotConnect、Disconnected、ServerUnreachable、Timeout 或 HostNameNotResolved 结束，而这一项没开代理、本机却配了代理，就在同一次尝试里改走那个代理，重新打开页面再执行一次脚本。只回退一次，总等待仍受 `StartDownloadTimeout` 限制。ConnectionAborted 不触发：导航被下载接走时本来就会中止，Chromium 重试一次被重置的连接时也会报它。
 
@@ -147,7 +147,7 @@ flowchart TD
 
 **为什么必须搬进来**：常驻实例常年持有 `Cache\instance.lock`，外部计划任务起的第二个副本一定被 `SingleInstanceGuard` 挡下并安静退出。常驻和外部定时任务只能二选一。
 
-两套时间表共用一个 `System.Windows.Forms.Timer`（30 秒 tick）和同一个 `MainForm.DownloadBatch`：
+两套时间表共用一个 Avalonia `DispatcherTimer`（30 秒 tick）和同一个 `MainWindow.DownloadBatch`：
 
 | | 触发 | 覆盖范围 | 重试 |
 | --- | --- | --- | --- |
@@ -177,7 +177,7 @@ flowchart TD
 
 ### 5.2 失败轮次交给 agent：AutoFixService
 
-定时轮次跑完后 `MainForm.RunScheduledAsync` 调 `AutoFixService.OnRoundFinishedAsync`：成功的项清掉冷却，失败（`Status == Failed`）且 24 小时内没交过的项交给基于 `JeekTools.Agents` / `JeekTools.Agents.Windows` 的 `AgentCatalogService` 解析出的首选 Provider（`Settings.AutoFixAgentId`），不可用时按 `Settings.AutoFixFallbackAgents` 自动回退，并套用每个 Provider 独立的模型与推理强度（`Settings.AutoFixAgentModels`）及可配置超时（`Settings.AutoFixTimeoutMinutes`，默认 120 分钟）。Provider 来源统一合并内置 CLI、T3 Code 自动发现的自定义 CLI / ACP（如 `Codex-GameBuddy`、`Nexus Antigravity`）与共享配置目录 `%APPDATA%\JeekTools\Agents` 中的自定义 CLI / API / ACP，可通过设置中的「Manage Shared Providers...」（`AgentProvidersForm`）增删改管理。取舍规则、候选回退链、各 CLI 命令行和说明文本都在纯函数 `AutoFixPlanner` 里，由 `AutoFixPlannerTests` 覆盖。
+定时轮次跑完后 `MainWindow.RunScheduledAsync` 调 `AutoFixService.OnRoundFinishedAsync`：成功的项清掉冷却，失败（`Status == Failed`）且 24 小时内没交过的项交给基于 `JeekTools.Agents` / `JeekTools.Agents.Windows` 的 `AgentCatalogService` 解析出的首选 Provider（`Settings.AutoFixAgentId`），不可用时按 `Settings.AutoFixFallbackAgents` 自动回退，并套用每个 Provider 独立的模型与推理强度（`Settings.AutoFixAgentModels`）及可配置超时（`Settings.AutoFixTimeoutMinutes`，默认 120 分钟）。Provider 来源统一合并内置 CLI、T3 Code 自动发现的自定义 CLI / ACP（如 `Codex-GameBuddy`、`Nexus Antigravity`）与共享配置目录 `%APPDATA%\JeekTools\Agents` 中的自定义 CLI / API / ACP，可通过设置中的「Manage Shared Providers...」直接打开公共库 `JeekTools.Agents.Avalonia.AgentConfigDialog` 增删改管理。取舍规则、候选回退链、各 CLI 命令行和说明文本都在纯函数 `AutoFixPlanner` 里，由 `AutoFixPlannerTests` 覆盖。
 
 | 类型 / Agent | 执行方式 | Debug MCP 怎么接上 |
 | --- | --- | --- |
@@ -305,7 +305,7 @@ flowchart TD
 - 事件先攒批：安静 10 秒才上报，最长 30 秒强制上报；`.tmp` 事件直接丢弃。
 - 上报前逐个判定：哈希不同 → 外部改动；哈希相同但**事件时间早于本次写入开始时间** → 说明别人先改过、随后被应用覆盖了，同样上报（`IsExternalChange`，`ConfigChangeMonitor.cs:301`）。
 
-上报后 `MainForm.OnConfigChanged` 按文件名分派：`settings.json` → 重载 roaming 设置并重新应用主题；`Software.tab` / `LocalSettings.tab` → `Reload()` 重新绑定表格。
+上报后 `MainWindow.OnConfigChanged` 按文件名分派：`settings.json` → 重载 roaming 设置并即时重新应用主题；`Software.tab` / `LocalSettings.tab` → `Reload()` 重新绑定表格。
 
 ## 8. 设置体系
 
@@ -315,7 +315,7 @@ flowchart TD
 - `RoamingAppSettings`：各类超时/重试次数、主题、更新检查频率。存在**活动 Config 目录**的 `settings.json` 里，和软件清单同进退。
 - `AppSettings` 是两者合并后的扁平视图，应用代码只用它。它**不持有值**，每个属性转发到 `Machine` 或 `Roaming` 对象，因此没有"合并/拆分/拷回"这类需要人工同步的映射代码；`SettingsService` 只负责加载、归一化（`Math.Clamp` 各种超时）和写回。加一个设置项 = 往两个存储类之一加属性 + 在扁平视图上加一行转发，漏了第二步会在调用点编译失败，而测试 `EveryStoredSettingIsReachableFromTheFlatView` 会直接指出来。
 
-**存储位置**三选一（`StorageLocation`）：AppData（默认）/ 便携（可执行文件旁的 `Config`）/ 自定义目录。判定规则是：**只要可执行文件旁存在 `Config` 目录，就强制便携模式**，与保存的值无关。仓库里 `bin/Config/.gitkeep` 就是为此存在——每个 worktree 自带 `Config`，于是各自便携、互不干扰，不会共用一份 AppData 配置。设置窗口切换位置时会询问是否搬迁 `Config` 目录（`SettingsForm.cs:166` 起）。
+**存储位置**三选一（`StorageLocation`）：AppData（默认）/ 便携（可执行文件旁的 `Config`）/ 自定义目录。判定规则是：**只要可执行文件旁存在 `Config` 目录，就强制便携模式**，与保存的值无关。仓库里 `bin/Config/.gitkeep` 就是为此存在——每个 worktree 自带 `Config`，于是各自便携、互不干扰，不会共用一份 AppData 配置。设置窗口切换位置时会询问是否搬迁 `Config` 目录（`SettingsWindow.axaml.cs`）。
 
 写入用 `JsonSettingsFile.TryMergeAndWrite` 做**三方合并**：以上次保存的快照为 baseline，只有"本次真正改动过的键"才覆盖盘上的值。这样多个实例并发保存不会互相抹掉。
 
@@ -374,7 +374,7 @@ Claude Code ──stdio──> bin/SoftwareCrawlerMcp.exe ──命名管道 JSO
 10. **同一个 `bin` 目录同时只跑一个实例**：`Cache` 这份 WebView2 profile 不允许两组不同的启动参数，第二个实例一开就会让需要代理的条目整批失败。
 11. **定时归程序自己管**。常驻实例持着单实例锁，外部计划任务只会被挡下，别再往回搬。
 12. **后台轮次不弹窗、不抢焦点**。常驻实例全天在用户机器上跑，一个对话框会挂住整条时间表（`ReportError` 就是为此存在的）。
-13. **查主窗口用 `MainForm.Current`**，不要用 `Application.OpenForms`——窗体收进托盘后就不在那个集合里了。
+13. **查主窗口用 `MainWindow.Current`**，不要依赖可见窗口列表——窗口收进托盘后就不在可见集合里了。
 
 ## 13. 常见改动的落点
 
@@ -384,11 +384,11 @@ Claude Code ──stdio──> bin/SoftwareCrawlerMcp.exe ──命名管道 JSO
 | 加一个本机私有字段 | `SoftwareItem` 属性 + `ExtraProperties` |
 | 加一个"爬取记录"字段 | `DownloadHistoryStore` 加一列 + `SoftwareItem` 加一个带 `NotifyOnUiThread` 的属性；别往两个 `.tab` 清单里加 |
 | 加一个本机专属的文件 | 路径取 `SettingsService.MachineConfigRoot`，并把文件名登记进 `MachineDataMigration.FileNames` |
-| 加一个设置项 | `MachineAppSettings` 或 `RoamingAppSettings` 二选一 + `AppSettings` 加一行转发（+ 需要范围限制就写进 `Normalize*`）→ `SettingsForm` 加控件 |
+| 加一个设置项 | `MachineAppSettings` 或 `RoamingAppSettings` 二选一 + `AppSettings` 加一行转发（+ 需要范围限制就写进 `Normalize*`）→ `SettingsWindow` 加控件 |
 | 支持一种新的下载方式 | 在 `DownloadPipeline` 里复用 `OnBeginDownloadHandler` / `Succeeded` 这条决策与落盘链路（`DirectDownload` 就是这么接的） |
 | 加一个调试能力 | `DebugMcpServer.CreateHost()` 注册工具 + `DebugMcpContract.BuildToolList()` 声明 schema；简单读写优先挂到 `AppRoot` 上，用 `get_value`/`invoke` 直接触达 |
 | 排查"配置被覆盖/没保存" | MCP `config_monitor`：watcher 是否存活、pending 事件、每个文件的基线哈希与 `externallyChanged`、备份清单 |
-| 改定时规则 | 判定逻辑在 `DownloadSchedulePlanner`（纯函数，先加测试）；触发与门禁在 `DownloadScheduler`；跑哪一批在 `MainForm.RunScheduledAsync` |
+| 改定时规则 | 判定逻辑在 `DownloadSchedulePlanner`（纯函数，先加测试）；触发与门禁在 `DownloadScheduler`；跑哪一批在 `MainWindow.RunScheduledAsync` |
 | 排查"定时没跑/跑了不该跑" | MCP `schedule`：两套时间表的上次与下次、高频覆盖哪些项、当前门禁判定，以及最后一次被挡下的原因 |
 | 改"失败交给 agent"的规则或说明 | 取舍、命令行、说明文本在 `AutoFixPlanner`（纯函数，先加测试）；启动、会话追踪、超时在 `AutoFixService`；重启在 `bin/RestartClient.ps1` |
 | 排查"agent 没起来/起了做了什么" | MCP `auto_fix`：设置、仓库、当前与上一次会话、输出末尾、冷却中的项；完整输出在 `bin/Logs/AutoFix/` |

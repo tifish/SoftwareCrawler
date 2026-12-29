@@ -6,7 +6,7 @@
 
 ## Layout
 
-- `SoftwareCrawler/` — WinForms app (WebView2 drives crawling).
+- `SoftwareCrawler/` — Avalonia 12 desktop app on Windows (`CoreWebView2Controller` drives crawling; uses `JeekTools.Agents.Avalonia` for shared AI provider configuration).
 - `JeekTools.NET/` — shared library submodule.
 - `Tools/SoftwareCrawlerMcp/` — stdio MCP adapter published to `bin/SoftwareCrawlerMcp.exe` (single-file so NetBeauty does not patch its runtimeconfig).
 - `bin/` — build output plus version-controlled runtime files: `Templates/Software.tab` (crawl recipes), `7-Zip/`, and scripts.
@@ -22,5 +22,5 @@
 - Register handlers in `DebugMcpServer` and schemas in `DebugMcpContract`.
 - Standard tools: `describe`, `get_value`, `set_value`, `invoke`, `list_members`, `read_logs`.
 - App tools: `control_tree`, `screenshot`, `software_list`, `download_probe`, `download_batch`, `script_edit`, `page_state`, `storage_info`, `config_monitor`, `schedule`, `auto_fix`.
-- Object path roots: `App`, `MainForm`, `Settings`, `SettingsStore`, `Browser`, `Software` (`#Name` finds a control by name).
+- Object path roots: `App`, `MainForm` / `MainWindow`, `Settings`, `SettingsStore`, `Browser`, `Software` (`#Name` finds a control by name).
 - `bin/debug-mcp.json` is kept for manual troubleshooting only. Because an open agent session locks `bin\SoftwareCrawlerMcp.exe`, `Run.cmd` treats adapter refresh failures as warnings.
