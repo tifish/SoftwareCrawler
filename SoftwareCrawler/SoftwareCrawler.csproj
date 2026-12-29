@@ -59,6 +59,9 @@
     <!-- <BeautyGitTree>master</BeautyGitTree> -->
   </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
+  <ItemGroup>
     <AvaloniaResource Include="Assets\SoftwareCrawler.ico" />
   </ItemGroup>
   <ItemGroup>

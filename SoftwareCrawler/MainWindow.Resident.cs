@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -23,6 +24,29 @@ public partial class MainWindow
     private bool _startHidden;
     private bool _allowClose;
     private bool _browserWanted;
+    private CancellationTokenSource? _memoryTrimCts;
+
+    internal void ScheduleMemoryTrim()
+    {
+        _memoryTrimCts?.Cancel();
+        _memoryTrimCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _memoryTrimCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1.5), cts.Token);
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer trim request.
+            }
+        });
+    }
 
     private PixelPoint OffScreenLocation
     {
@@ -179,6 +203,8 @@ public partial class MainWindow
 
     internal void ShowMainWindow()
     {
+        FlushPendingGridRebind();
+
         if (!IsVisible)
             Show();
         if (WindowState == WindowState.Minimized)
@@ -194,6 +220,7 @@ public partial class MainWindow
         Hide();
         ApplyBackgroundPriority();
         ApplyBrowserHostPlacement();
+        ScheduleMemoryTrim();
     }
 
     internal void ToggleMainWindow()

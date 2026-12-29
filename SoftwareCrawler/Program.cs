@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text;
 using Avalonia;
+using Avalonia.Media;
 using JeekTools;
 using JeekTools.Update;
 using Microsoft.Extensions.Logging;
@@ -124,5 +125,29 @@ static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz().LogToTrace();
+        AppBuilder
+            .Configure<App>()
+            .UseWin32()
+            .UseSkia()
+            .UseHarfBuzz()
+            .With(
+                new Win32PlatformOptions
+                {
+                    RenderingMode = [Win32RenderingMode.Software],
+                    CompositionMode = [Win32CompositionMode.RedirectionSurface],
+                }
+            )
+            .With(
+                new FontManagerOptions
+                {
+                    DefaultFamilyName = "Microsoft YaHei UI",
+                    FontFallbacks =
+                    [
+                        new FontFallback { FontFamily = new FontFamily("Microsoft YaHei UI") },
+                        new FontFallback { FontFamily = new FontFamily("Microsoft YaHei") },
+                        new FontFallback { FontFamily = new FontFamily("Segoe UI") },
+                    ],
+                }
+            )
+            .LogToTrace();
 }

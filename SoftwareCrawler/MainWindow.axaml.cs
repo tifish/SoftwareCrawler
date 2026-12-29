@@ -83,6 +83,7 @@ public partial class MainWindow : Window
     private DispatcherTimer? _updateCheckTimer;
     private GridViewState? _pendingGridViewState;
     private bool _reloadAfterBatchPending;
+    private bool _gridRebindPending;
     private readonly Queue<IReadOnlyList<SoftwareItem>> _queuedDownloads = new();
     private ObservableCollection<SoftwareItem> _gridItems = [];
     private SoftwareItem? _observedErrorItem;
@@ -292,16 +293,36 @@ public partial class MainWindow : Window
     private void OnSoftwareListReloaded()
     {
         if (Dispatcher.UIThread.CheckAccess())
-            BindSoftwareList();
+            BindSoftwareListOrDefer();
         else
-            Dispatcher.UIThread.Post(BindSoftwareList);
+            Dispatcher.UIThread.Post(BindSoftwareListOrDefer);
     }
 
-    private void BindSoftwareList()
+    private void BindSoftwareListOrDefer()
     {
         foreach (var item in SoftwareManager.Items)
             item.LoadDownloadHistory();
 
+        if (!IsVisible && _residentMode)
+        {
+            _gridRebindPending = true;
+            return;
+        }
+
+        BindSoftwareList();
+    }
+
+    internal void FlushPendingGridRebind()
+    {
+        if (!_gridRebindPending)
+            return;
+        _gridRebindPending = false;
+        BindSoftwareList();
+    }
+
+    private void BindSoftwareList()
+    {
+        _gridRebindPending = false;
         var viewState = _pendingGridViewState ?? CaptureGridViewState();
         _pendingGridViewState = null;
 
@@ -438,7 +459,7 @@ public partial class MainWindow : Window
         return _gridItems.Where(item => selected.Contains(item)).ToList();
     }
 
-    internal int GridRowCount => _gridItems.Count;
+    internal int GridRowCount => _gridRebindPending ? SoftwareManager.Items.Count : _gridItems.Count;
 
     internal IReadOnlyList<string> GridSelectedNames =>
         GetSelectedItems()
@@ -545,6 +566,7 @@ public partial class MainWindow : Window
         var configRootBefore = SettingsStore.ResolveConfigRoot();
         var window = new SettingsWindow();
         await window.ShowDialog(this);
+        ScheduleMemoryTrim();
 
         if (!window.Saved)
             return;
