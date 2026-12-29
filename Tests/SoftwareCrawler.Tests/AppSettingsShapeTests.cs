@@ -98,6 +98,11 @@ public class AppSettingsShapeTests
             return (int)(current ?? 0) + 17;
         if (type == typeof(List<string>))
             return new List<string> { "a distinct value" };
+        if (type == typeof(Dictionary<string, AgentModelChoice>))
+            return new Dictionary<string, AgentModelChoice>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["claude"] = new AgentModelChoice { Model = "claude-sonnet-4-6", Effort = "high" },
+            };
         if (type.IsEnum)
             return Enum.GetValues(type)
                 .Cast<object>()

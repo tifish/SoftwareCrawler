@@ -1,5 +1,5 @@
 using System.Text;
-using SoftwareCrawler.Models;
+using JeekTools.Agents;
 
 namespace SoftwareCrawler.Services;
 
@@ -28,8 +28,8 @@ public sealed record AutoFixContext(
 
 /// <summary>
 /// The decisions behind <see cref="AutoFixService"/> that need no process and no
-/// window: which failures are worth an agent's time, how each CLI is started, and
-/// what it is told. Kept pure so the tests can pin them down.
+/// window: which failures are worth an agent's time, which providers to try in order,
+/// how each CLI is started, and what it is told. Kept pure so the tests can pin them down.
 /// </summary>
 public static class AutoFixPlanner
 {
@@ -58,61 +58,226 @@ public static class AutoFixPlanner
             .ToList();
 
     /// <summary>
-    /// The command line, for cmd.exe, that runs the agent unattended on the brief in
+    /// Ordered, deduplicated provider IDs to attempt: primary first, followed by fallbacks.
+    /// Empty when auto-fix is disabled (no primary provider).
+    /// </summary>
+    public static List<string> BuildCandidateChain(
+        string? primaryProviderId,
+        IEnumerable<string>? fallbackProviderIds = null
+    )
+    {
+        var primary = AgentCatalogService.NormalizeProviderId(primaryProviderId);
+        if (primary.Length == 0)
+            return [];
+
+        var chain = new List<string> { primary };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primary };
+
+        if (fallbackProviderIds is not null)
+        {
+            foreach (var raw in fallbackProviderIds)
+            {
+                var id = AgentCatalogService.NormalizeProviderId(raw);
+                if (id.Length > 0 && seen.Add(id))
+                    chain.Add(id);
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>
+    /// The command line, for cmd.exe, that runs a CLI agent unattended on the brief in
     /// <paramref name="promptPath"/>. Each one runs with every permission granted:
     /// nobody is there to approve a step, and the job ends in a push.
     /// </summary>
-    public static string BuildAgentCommand(
-        AutoFixAgent agent,
+    public static string BuildCliCommand(
+        AutoFixAgentPlan plan,
         string promptPath,
-        string repositoryRoot
+        string repositoryRoot,
+        string? model = null,
+        string? effort = null
     )
     {
-        var mcpAdapter = Path.Join(repositoryRoot, "bin", "SoftwareCrawlerMcp.exe");
+        if (plan.Kind is not (AgentExecutionKind.BuiltInCli or AgentExecutionKind.CustomCli))
+            throw new ArgumentOutOfRangeException(
+                nameof(plan),
+                plan.Kind,
+                $"Plan '{plan.ProviderId}' is not a CLI plan ({plan.Kind})."
+            );
 
-        return agent switch
+        var mcpAdapter = Path.Join(repositoryRoot, "bin", "SoftwareCrawlerMcp.exe");
+        var modelArgs = AgentModelCatalog.BuildCliArguments(plan.CliFamily, model, effort);
+        var extraArgs = FormatArgs(modelArgs.Concat(plan.ExtraArguments));
+
+        if (plan.Kind == AgentExecutionKind.CustomCli)
+            return BuildCustomCliCommand(plan, promptPath, repositoryRoot, extraArgs);
+
+        var family = plan.CliFamily?.ToLowerInvariant();
+        var executable = FormatExecutable(plan.ExecutablePath, family);
+
+        return family switch
         {
             // The project's .mcp.json is passed explicitly: a print-mode session does
             // not stop to ask whether a project server may be trusted.
-            AutoFixAgent.ClaudeCode =>
-                $"claude -p --dangerously-skip-permissions --mcp-config \"{Path.Join(repositoryRoot, ".mcp.json")}\" < \"{promptPath}\"",
+            "claude" =>
+                $"{executable} -p --dangerously-skip-permissions --mcp-config \"{Path.Join(repositoryRoot, ".mcp.json")}\"{extraArgs} < \"{promptPath}\"",
             // Codex reads only its own config.toml, so the Debug MCP adapter is
             // registered for this session on the command line. '-' reads the brief
             // from stdin.
-            AutoFixAgent.Codex =>
-                $"codex exec --dangerously-bypass-approvals-and-sandbox -C \"{repositoryRoot}\" "
-                    + $"-c \"mcp_servers.sc-debug.command='{mcpAdapter}'\" - < \"{promptPath}\"",
+            "codex" =>
+                $"{executable} exec --dangerously-bypass-approvals-and-sandbox -C \"{repositoryRoot}\" "
+                    + $"-c \"mcp_servers.sc-debug.command='{mcpAdapter}'\"{extraArgs} - < \"{promptPath}\"",
             // Grok Build TUI picks up the project's .mcp.json on its own.
-            AutoFixAgent.GrokBuild =>
-                $"grok --always-approve --cwd \"{repositoryRoot}\" --prompt-file \"{promptPath}\"",
+            "grok" =>
+                $"{executable} --always-approve --cwd \"{repositoryRoot}\" --prompt-file \"{promptPath}\"{extraArgs}",
             // Antigravity CLI loads workspace MCP servers from .agents/mcp_config.json
             // and expects the prompt as a -p string argument rather than stdin.
-            // Adding the brief's folder lets the agent read it even when the client runs
-            // from an installed copy outside the repository.
-            AutoFixAgent.Antigravity => BuildAntigravityCommand(promptPath),
-            _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "No agent selected"),
+            "antigravity" => BuildAntigravityCommand(executable, promptPath, FormatArgs(plan.ExtraArguments)),
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(plan),
+                plan.CliFamily,
+                $"Unsupported CLI family '{plan.CliFamily}'."
+            ),
         };
     }
 
-    private static string BuildAntigravityCommand(string promptPath)
+    /// <summary>Human-readable execution preview for CLI, ACP, and API plans.</summary>
+    public static string FormatPreviewSummary(
+        AutoFixAgentPlan plan,
+        string promptPath,
+        string repositoryRoot,
+        string? model = null,
+        string? effort = null
+    )
+    {
+        var sb = new StringBuilder();
+        sb.Append($"Provider: {plan.DisplayName} ({plan.ProviderId}) [{plan.Kind}]");
+        if (!string.IsNullOrWhiteSpace(model))
+            sb.Append($", model={model}");
+        if (!string.IsNullOrWhiteSpace(effort))
+            sb.Append($", effort={effort}");
+        sb.AppendLine();
+
+        switch (plan.Kind)
+        {
+            case AgentExecutionKind.BuiltInCli:
+            case AgentExecutionKind.CustomCli:
+                sb.AppendLine(
+                    $"Command: {BuildCliCommand(plan, promptPath, repositoryRoot, model, effort)}"
+                );
+                break;
+
+            case AgentExecutionKind.Acp:
+            case AgentExecutionKind.Api:
+            {
+                var mode = plan.Kind == AgentExecutionKind.Acp ? "ACP" : "API";
+                var mcp = AgentCatalogService.BuildDebugMcpServer(repositoryRoot);
+                sb.AppendLine(
+                    $"Execution: JeekTools {mode} session (autoApproveAll=true, workspace=\"{repositoryRoot}\", mcp={(mcp is null ? "none" : mcp.Name)})"
+                );
+                break;
+            }
+
+            default:
+                sb.AppendLine($"Unavailable: {plan.UnavailableReason ?? "Provider is unavailable."}");
+                break;
+        }
+
+        if (plan.Environment.Count > 0)
+            sb.AppendLine(
+                $"Environment overrides: {string.Join(", ", plan.Environment.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))}"
+            );
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string BuildAntigravityCommand(
+        string executable,
+        string promptPath,
+        string extraArgs
+    )
     {
         var promptFolder = Path.GetDirectoryName(promptPath);
         var addDir = string.IsNullOrEmpty(promptFolder)
             ? ""
             : $" --add-dir \"{(promptFolder.EndsWith('\\') ? promptFolder + "\\" : promptFolder)}\"";
-        return $"agy --dangerously-skip-permissions --disable-slash-commands{addDir} "
+        return $"{executable} --dangerously-skip-permissions --disable-slash-commands{addDir}{extraArgs} "
             + $"-p \"Read and follow the instructions in {promptPath}.\"";
     }
 
-    public static string DisplayName(AutoFixAgent agent) =>
-        agent switch
+    private static string BuildCustomCliCommand(
+        AutoFixAgentPlan plan,
+        string promptPath,
+        string repositoryRoot,
+        string extraArgs
+    )
+    {
+        var executable = FormatExecutable(plan.ExecutablePath, null);
+        var hasPromptToken = false;
+        var resolvedArgs = new List<string>(plan.Arguments.Count);
+        foreach (var raw in plan.Arguments)
         {
-            AutoFixAgent.ClaudeCode => "Claude Code",
-            AutoFixAgent.Codex => "Codex CLI",
-            AutoFixAgent.GrokBuild => "Grok Build TUI",
-            AutoFixAgent.Antigravity => "Antigravity CLI",
-            _ => "None",
+            var expanded = raw
+                .Replace("{workspace}", repositoryRoot, StringComparison.OrdinalIgnoreCase);
+            if (expanded.Contains("{prompt}", StringComparison.OrdinalIgnoreCase))
+            {
+                hasPromptToken = true;
+                expanded = expanded.Replace("{prompt}", promptPath, StringComparison.OrdinalIgnoreCase);
+            }
+            resolvedArgs.Add(expanded);
+        }
+
+        var argsText = FormatArgs(resolvedArgs);
+        return hasPromptToken
+            ? $"{executable}{argsText}{extraArgs}"
+            : $"{executable}{argsText}{extraArgs} {FormatCmdArgument(promptPath)}";
+    }
+
+    private static string FormatExecutable(string? executablePath, string? family)
+    {
+        if (!string.IsNullOrWhiteSpace(executablePath))
+            return FormatCmdArgument(executablePath.Trim());
+
+        var fallback = family switch
+        {
+            "claude" => "claude",
+            "codex" => "codex",
+            "grok" => "grok",
+            "antigravity" => "agy",
+            _ => throw new InvalidOperationException("No executable path configured for custom CLI."),
         };
+
+        return FormatCmdArgument(fallback);
+    }
+
+    private static string FormatArgs(IEnumerable<string> args)
+    {
+        var sb = new StringBuilder();
+        foreach (var arg in args)
+        {
+            if (string.IsNullOrWhiteSpace(arg))
+                continue;
+            sb.Append(' ');
+            sb.Append(FormatCmdArgument(arg));
+        }
+
+        return sb.ToString();
+    }
+
+    internal static string FormatCmdArgument(string value)
+    {
+        if (
+            value.Length > 0
+            && !value.Any(c => char.IsWhiteSpace(c) || c is '"' or '&' or '|' or '<' or '>' or '^')
+        )
+            return value;
+
+        var escaped = value.Replace("\"", "\\\"");
+        if (escaped.EndsWith('\\'))
+            escaped += "\\";
+        return $"\"{escaped}\"";
+    }
 
     /// <summary>
     /// The brief. The agent starts cold and nobody answers its questions, so this

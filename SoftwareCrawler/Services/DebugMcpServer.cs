@@ -546,10 +546,46 @@ internal static class DebugMcpServer
             form.Show(MainForm);
         }
 
+        /// <summary>Opens the Settings window directly on the AI Agent tab.</summary>
+        public void OpenAiAgentSettings()
+        {
+            OpenSettings();
+            SettingsForm?.SelectAiAgentTab();
+        }
+
         /// <summary>Closes the settings window if it is open. False when none was.</summary>
         public bool CloseSettings()
         {
             if (SettingsForm is not { } form)
+                return false;
+
+            form.Close();
+            return true;
+        }
+
+        /// <summary>Currently open Shared Providers manager dialog, or null.</summary>
+        public AgentProvidersForm? AgentProvidersForm =>
+            Application.OpenForms.OfType<AgentProvidersForm>().FirstOrDefault();
+
+        /// <summary>Opens the Shared JeekTools Providers manager modelessly for inspection.</summary>
+        public void OpenAgentProviders(string? initialProviderId = null)
+        {
+            if (AgentProvidersForm is { } existing)
+            {
+                if (existing.WindowState == FormWindowState.Minimized)
+                    existing.WindowState = FormWindowState.Normal;
+                existing.Activate();
+                return;
+            }
+
+            var form = new AgentProvidersForm(initialProviderId);
+            form.Show(MainForm);
+        }
+
+        /// <summary>Closes the Shared Providers manager if open.</summary>
+        public bool CloseAgentProviders()
+        {
+            if (AgentProvidersForm is not { } form)
                 return false;
 
             form.Close();
@@ -685,7 +721,7 @@ internal static class DebugMcpServer
             if (Graph.Resolve(path) is not Control control)
                 throw new InvalidOperationException($"'{path}' is not a Control.");
 
-            var size = control is Form form ? form.ClientSize : control.Size;
+            var size = control.Size;
             using var bitmap = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height));
             control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
             using var stream = new MemoryStream();
@@ -1259,16 +1295,17 @@ internal static class DebugMcpServer
         {
             case "dispatch_timeouts":
             {
-                var timeoutOutcome = await OnUiAsync(() =>
-                {
-                    if (CrawlerForm?.DownloadBatch.IsRunning == true || SoftwareItem.IsDownloading)
-                        return new AutoFixOutcome(false, "A download is still running.");
-                    return AutoFixService.OnTimeoutsFinished(
-                        SoftwareManager.Items,
-                        cancelled: false,
-                        promptOverride: args["prompt"]?.GetValue<string>()
-                    );
-                });
+                var busy = await OnUiAsync(() =>
+                    CrawlerForm?.DownloadBatch.IsRunning == true || SoftwareItem.IsDownloading
+                );
+                if (busy)
+                    return ToolText("A download is still running.");
+                var items = await OnUiAsync(() => SoftwareManager.Items.ToList());
+                var timeoutOutcome = await AutoFixService.OnTimeoutsFinishedAsync(
+                    items,
+                    cancelled: false,
+                    promptOverride: args["prompt"]?.GetValue<string>()
+                );
                 return ToolText(timeoutOutcome.Message);
             }
 
@@ -1279,6 +1316,163 @@ internal static class DebugMcpServer
                 if (lines > 0)
                     text += $"\nTranscript tail:\n{AutoFixService.TailTranscript(lines)}";
                 return ToolText(text);
+            }
+
+            case "providers":
+            {
+                var refresh = args["refresh"]?.GetValue<bool>() ?? false;
+                if (refresh)
+                {
+                    await Task.Run(AgentCatalogService.Reload);
+                    await AgentCatalogService.RefreshAcpModelsAsync(force: true);
+                }
+                else
+                {
+                    AgentCatalogService.RefreshIfChanged();
+                }
+
+                var providers = AgentCatalogService.GetAvailableProviders();
+                var payload = new JsonObject
+                {
+                    ["sharedDirectory"] = AgentCatalogService.SharedDirectory,
+                    ["summary"] = AgentCatalogService.SummaryText(),
+                    ["configuredAgentId"] = Settings.AutoFixAgentId,
+                    ["fallbackAgents"] = new JsonArray(
+                        Settings.AutoFixFallbackAgents.Select(id => JsonValue.Create(id)).ToArray()
+                    ),
+                    ["timeoutMinutes"] = Settings.AutoFixTimeoutMinutes,
+                    ["providers"] = new JsonArray(
+                        providers
+                            .Select(p =>
+                            {
+                                var choice = Settings.GetAutoFixModelChoice(p.Id);
+                                var models = AgentCatalogService.GetModels(p.Id);
+                                return (JsonNode)
+                                    new JsonObject
+                                    {
+                                        ["id"] = p.Id,
+                                        ["displayName"] = p.DisplayName,
+                                        ["modeBadge"] = p.ModeBadge,
+                                        ["source"] = p.SourceLabel,
+                                        ["executionKind"] = p.ExecutionKind.ToString(),
+                                        ["cliFamily"] = p.CliFamily,
+                                        ["available"] = p.IsAvailable,
+                                        ["executablePath"] = p.ExecutablePath,
+                                        ["unavailableReason"] = p.UnavailableReason,
+                                        ["configuredModel"] = choice?.Model,
+                                        ["configuredEffort"] = choice?.Effort,
+                                        ["modelCount"] = models.Count,
+                                    };
+                            })
+                            .ToArray()
+                    ),
+                };
+                return ToolText(payload.ToJsonString(PrettyOptions));
+            }
+
+            case "models":
+            {
+                var refresh = args["refresh"]?.GetValue<bool>() ?? false;
+                if (refresh)
+                {
+                    await Task.Run(AgentCatalogService.Reload);
+                    await AgentCatalogService.RefreshAcpModelsAsync(force: true);
+                }
+                else
+                {
+                    AgentCatalogService.RefreshIfChanged();
+                }
+
+                var rawAgent = args["agent"]?.GetValue<string>();
+                var modelsProviderId = string.IsNullOrWhiteSpace(rawAgent)
+                    ? Settings.AutoFixAgentId
+                    : AgentCatalogService.NormalizeProviderId(rawAgent);
+                if (string.IsNullOrWhiteSpace(modelsProviderId))
+                    return ToolText("No agent specified or configured.", isError: true);
+
+                var models = AgentCatalogService.GetModels(modelsProviderId);
+                var selectedModel = args["model"]?.GetValue<string>();
+                var efforts = AgentCatalogService.GetEfforts(modelsProviderId, models, selectedModel);
+                var payload = new JsonObject
+                {
+                    ["providerId"] = modelsProviderId,
+                    ["displayName"] = AgentCatalogService.DisplayName(modelsProviderId),
+                    ["cliFamily"] = AgentCatalogService.ResolveCliFamily(modelsProviderId),
+                    ["models"] = new JsonArray(
+                        models
+                            .Select(m => (JsonNode)
+                                new JsonObject
+                                {
+                                    ["id"] = m.Id,
+                                    ["displayName"] = m.DisplayName,
+                                    ["efforts"] = new JsonArray(
+                                        m.Efforts.Select(e => JsonValue.Create(e)).ToArray()
+                                    ),
+                                }
+                            )
+                            .ToArray()
+                    ),
+                    ["efforts"] = new JsonArray(
+                        efforts.Select(e => JsonValue.Create(e)).ToArray()
+                    ),
+                };
+                return ToolText(payload.ToJsonString(PrettyOptions));
+            }
+
+            case "configure":
+            {
+                var summary = await OnUiAsync(() =>
+                {
+                    if (args.ContainsKey("agent"))
+                    {
+                        Settings.AutoFixAgentId = AgentCatalogService.NormalizeProviderId(
+                            args["agent"]?.GetValue<string>()
+                        );
+                    }
+
+                    var targetAgent = Settings.AutoFixAgentId;
+                    if (
+                        !string.IsNullOrWhiteSpace(targetAgent)
+                        && (args.ContainsKey("model") || args.ContainsKey("effort"))
+                    )
+                    {
+                        var existing = Settings.GetAutoFixModelChoice(targetAgent);
+                        var model = args.ContainsKey("model")
+                            ? NormalizeOptionalSetting(args["model"]?.GetValue<string>())
+                            : existing?.Model;
+                        var effort = args.ContainsKey("effort")
+                            ? NormalizeOptionalSetting(args["effort"]?.GetValue<string>())
+                            : existing?.Effort;
+                        if (model is null && effort is null)
+                            Settings.AutoFixAgentModels.Remove(targetAgent);
+                        else
+                            Settings.AutoFixAgentModels[targetAgent] = new AgentModelChoice
+                            {
+                                Model = model,
+                                Effort = effort,
+                            };
+                    }
+
+                    if (args.ContainsKey("fallbacks"))
+                    {
+                        var raw = args["fallbacks"]?.GetValue<string>() ?? "";
+                        Settings.AutoFixFallbackAgents = SettingsService.NormalizeFallbackAgents(
+                            raw.Split(
+                                ',',
+                                StringSplitOptions.TrimEntries
+                                    | StringSplitOptions.RemoveEmptyEntries
+                            ),
+                            Settings.AutoFixAgentId
+                        );
+                    }
+
+                    if (args["timeout_minutes"]?.GetValue<int>() is { } timeoutMinutes)
+                        Settings.AutoFixTimeoutMinutes = Math.Clamp(timeoutMinutes, 5, 720);
+
+                    SettingsStore.SaveIfChanged();
+                    return AutoFixService.DescribeStatus();
+                });
+                return ToolText(summary);
             }
 
             case "cancel":
@@ -1297,7 +1491,7 @@ internal static class DebugMcpServer
 
             default:
                 return ToolText(
-                    $"Unknown action '{action}'. Use status, preview, run, cancel or forget.",
+                    $"Unknown action '{action}'. Use status, providers, models, configure, preview, run, dispatch_timeouts, cancel or forget.",
                     isError: true
                 );
         }
@@ -1334,13 +1528,12 @@ internal static class DebugMcpServer
             }
         }
 
-        var agent = Settings.AutoFixAgent;
         var agentName = args["agent"]?.GetValue<string>();
-        if (!string.IsNullOrWhiteSpace(agentName) && !Enum.TryParse(agentName, true, out agent))
-            return ToolText(
-                $"Unknown agent '{agentName}'. Use ClaudeCode, Codex, GrokBuild or Antigravity.",
-                isError: true
-            );
+        var providerId = string.IsNullOrWhiteSpace(agentName)
+            ? Settings.AutoFixAgentId
+            : AgentCatalogService.NormalizeProviderId(agentName);
+        var modelOverride = NormalizeOptionalSetting(args["model"]?.GetValue<string>());
+        var effortOverride = NormalizeOptionalSetting(args["effort"]?.GetValue<string>());
 
         const string trigger = "debug tools";
 
@@ -1350,30 +1543,51 @@ internal static class DebugMcpServer
             if (repository is null)
                 return ToolText($"No usable repository: {problem}", isError: true);
 
+            AgentCatalogService.RefreshIfChanged();
             var prompt = await OnUiAsync(() =>
                 AutoFixPlanner.BuildPrompt(AutoFixService.BuildContext(trigger, failures, repository))
             );
-            var command =
-                agent == AutoFixAgent.None
-                    ? "(no agent selected)"
-                    : AutoFixPlanner.BuildAgentCommand(
-                        agent,
-                        Path.Join(AutoFixService.SessionFolder, "<stamp>-prompt.md"),
-                        repository
-                    );
-            return ToolText($"Command: {command}\n\n{prompt}");
+            string summary;
+            if (string.IsNullOrWhiteSpace(providerId))
+            {
+                summary = "Provider: (none selected)";
+            }
+            else
+            {
+                var plan = AgentCatalogService.ResolveAutoFixPlan(providerId);
+                var choice = Settings.GetAutoFixModelChoice(plan.ProviderId);
+                summary = AutoFixPlanner.FormatPreviewSummary(
+                    plan,
+                    Path.Join(AutoFixService.SessionFolder, "<stamp>-prompt.md"),
+                    repository,
+                    modelOverride ?? choice?.Model,
+                    effortOverride ?? choice?.Effort
+                );
+            }
+
+            return ToolText($"{summary}\n\n{prompt}");
         }
 
         var promptOverride = args["prompt"]?.GetValue<string>();
-        var outcome = await OnUiAsync(() =>
-            AutoFixService.Launch(
-                trigger,
-                failures,
-                agent,
-                string.IsNullOrWhiteSpace(promptOverride) ? null : promptOverride
-            )
+        var allowFallback = args["allow_fallback"]?.GetValue<bool>() ?? true;
+        var outcome = await AutoFixService.LaunchAsync(
+            trigger,
+            failures,
+            providerIdOverride: string.IsNullOrWhiteSpace(agentName) ? null : providerId,
+            promptOverride: string.IsNullOrWhiteSpace(promptOverride) ? null : promptOverride,
+            modelOverride: modelOverride,
+            effortOverride: effortOverride,
+            allowFallback: allowFallback
         );
         return ToolText(outcome.Message, isError: !outcome.Launched);
+
+        static string? NormalizeOptionalSetting(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+            var trimmed = value.Trim();
+            return trimmed.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
+        }
     }
 
     private static JsonObject ConfigMonitorInfo()

@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="SoftwareCrawler/SoftwareCrawler.csproj" />
+  <Project Path="JeekTools.NET/src/JeekTools.Agents/JeekTools.Agents.csproj" />
+  <Project Path="JeekTools.NET/src/JeekTools.Agents.Windows/JeekTools.Agents.Windows.csproj" />
   <Project Path="JeekTools.NET/src/JeekTools.Core/JeekTools.Core.csproj" />
   <Project Path="JeekTools.NET/src/JeekTools.Logging/JeekTools.Logging.csproj" />
   <Project Path="JeekTools.NET/src/JeekTools.Mcp/JeekTools.Mcp.csproj" />

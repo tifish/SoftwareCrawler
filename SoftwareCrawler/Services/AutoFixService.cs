@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using JeekTools;
+using JeekTools.Agents;
+using JeekTools.Agents.Acp;
 using Microsoft.Extensions.Logging;
 using SoftwareCrawler.Models;
 using ZLogger;
@@ -13,58 +16,83 @@ namespace SoftwareCrawler.Services;
 public sealed record AutoFixOutcome(bool Launched, string Message);
 
 /// <summary>
-/// Hands the failures of an automatic round to a coding agent CLI (Claude Code,
-/// Codex, Grok Build TUI, Antigravity CLI — <see cref="AppSettings.AutoFixAgent"/>), which diagnoses
-/// them, fixes the recipe or the code, pushes, and restarts the client.
+/// Hands the failures of an automatic round to a configured JeekTools AI agent provider
+/// (built-in CLI, T3 Code CLI/ACP, or shared custom CLI / ACP / API provider), which
+/// diagnoses them, fixes the recipe or the code, pushes, and restarts the client.
 ///
-/// The agent outlives this process on purpose. Its test loop rebuilds the client,
-/// which means killing the very instance that launched it, and its last step
-/// restarts the client again. So it is started through cmd.exe with its output
-/// going to a file rather than to a pipe this process would have to keep reading,
-/// and what is running is remembered in <c>AutoFixState.json</c> — the instance
-/// that comes back up has to know an agent is still at work.
-///
-/// While a session runs, scheduled rounds stand down (<see cref="IsBusy"/>): the
-/// agent is driving the same browser through the Debug MCP and is about to restart
-/// the client anyway.
+/// CLI agents are started through cmd.exe with output redirected to a file so they outlive
+/// this process across rebuild/restart loops; ACP and API providers run via JeekTools
+/// <see cref="IAgentAcpSession"/> with <c>AutoApproveAll = true</c> and <c>sc-debug</c> MCP
+/// attached, streaming transcripts into the same log folder. Active session state is persisted
+/// in <c>AutoFixState.&lt;instance&gt;.json</c>.
 /// </summary>
 public static class AutoFixService
 {
     private static readonly ILogger Log = LogManager.CreateLogger(nameof(AutoFixService));
+    private static readonly JsonSerializerOptions StateJsonOptions = new() { WriteIndented = true };
 
     /// <summary>
-    /// How long a session may hold the scheduler back. Fixing a handful of recipes,
-    /// probing each and rebuilding fits well inside; an agent still going after this
-    /// is stuck, and the schedule is worth more than whatever it is doing.
+    /// How long a session may hold the scheduler back before it is stopped. Configured in
+    /// <see cref="AppSettings.AutoFixTimeoutMinutes"/> (default 120 minutes).
     /// </summary>
-    public static readonly TimeSpan SessionTimeout = TimeSpan.FromHours(2);
+    public static TimeSpan SessionTimeout =>
+        TimeSpan.FromMinutes(Math.Clamp(Settings.AutoFixTimeoutMinutes, 5, 720));
 
     private static readonly object Sync = new();
     private static State? _state;
 
+    private static string? _activeInProcessSessionId;
+    private static IAgentAcpSession? _activeInProcessSession;
+    private static CancellationTokenSource? _activeInProcessCts;
+
     /// <summary>Where briefs and transcripts go, beside the app's own log.</summary>
     public static string SessionFolder => Path.Join(AppContext.BaseDirectory, "Logs", "AutoFix");
 
-    /// <summary>
-    /// Machine-local, since it records what runs on this computer right now, and
-    /// named after the instance, since every worktree's copy shares that folder and
-    /// each has its own agent to keep track of. The client the agent restarts comes
-    /// back from the same folder with the same id, so it finds the session again.
-    /// Nothing to migrate: no older build kept it anywhere else.
-    /// </summary>
     private static string StatePath =>
         Path.Join(SettingsService.MachineConfigRoot, $"AutoFixState.{DebugInstanceContext.InstanceId}.json");
 
     public sealed class Session
     {
+        public string SessionId { get; set; } = "";
+        public string ExecutionMode { get; set; } = "cli";
         public int ProcessId { get; set; }
         public DateTime ProcessStartTime { get; set; }
         public DateTime LaunchedAt { get; set; }
-        public AutoFixAgent Agent { get; set; }
+        public string AgentId { get; set; } = "";
+        public string AgentName { get; set; } = "";
+        public string? Model { get; set; }
+        public string? Effort { get; set; }
+        public List<string> TriedAgents { get; set; } = [];
         public string Trigger { get; set; } = "";
         public List<string> Items { get; set; } = [];
         public string PromptPath { get; set; } = "";
         public string LogPath { get; set; } = "";
+
+        [JsonIgnore]
+        public bool IsInProcess =>
+            ExecutionMode.Equals("acp", StringComparison.OrdinalIgnoreCase)
+            || ExecutionMode.Equals("api", StringComparison.OrdinalIgnoreCase);
+
+        [JsonIgnore]
+        public string DisplayLabel
+        {
+            get
+            {
+                var name = !string.IsNullOrWhiteSpace(AgentName)
+                    ? AgentName
+                    : !string.IsNullOrWhiteSpace(AgentId)
+                        ? AgentCatalogService.DisplayName(AgentId)
+                        : "Agent";
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(ExecutionMode))
+                    parts.Add(ExecutionMode.ToUpperInvariant());
+                if (!string.IsNullOrWhiteSpace(Model))
+                    parts.Add($"model={Model}");
+                if (!string.IsNullOrWhiteSpace(Effort))
+                    parts.Add($"effort={Effort}");
+                return parts.Count > 0 ? $"{name} ({string.Join(", ", parts)})" : name;
+            }
+        }
     }
 
     private sealed class State
@@ -82,24 +110,32 @@ public static class AutoFixService
     /// Called when a scheduled round ends. Items that came through clear their
     /// cooldown; the failures not handed to an agent lately are handed to one now.
     /// </summary>
-    public static AutoFixOutcome OnRoundFinished(
+    public static Task<AutoFixOutcome> OnRoundFinishedAsync(
         ScheduledRunKind kind,
         IReadOnlyList<SoftwareItem> items,
         bool cancelled
-    ) => OnRoundFinished(
-        kind == ScheduledRunKind.Full ? "scheduled full run" : "frequent check", items, cancelled
-    );
+    ) =>
+        OnRoundFinishedAsync(
+            kind == ScheduledRunKind.Full ? "scheduled full run" : "frequent check",
+            items,
+            cancelled
+        );
 
     /// <summary>Manual batches also hand off transfer timeouts, once the browser is free.</summary>
-    public static AutoFixOutcome OnTimeoutsFinished(
+    public static Task<AutoFixOutcome> OnTimeoutsFinishedAsync(
         IReadOnlyList<SoftwareItem> items,
         bool cancelled,
         string? promptOverride = null
-    ) => OnRoundFinished(
-        "download timeout", items, cancelled, promptOverride, timeoutsOnly: true
-    );
+    ) =>
+        OnRoundFinishedAsync(
+            "download timeout",
+            items,
+            cancelled,
+            promptOverride,
+            timeoutsOnly: true
+        );
 
-    private static AutoFixOutcome OnRoundFinished(
+    private static async Task<AutoFixOutcome> OnRoundFinishedAsync(
         string trigger,
         IReadOnlyList<SoftwareItem> items,
         bool cancelled,
@@ -123,12 +159,15 @@ public static class AutoFixService
         if (cancelled)
             return new AutoFixOutcome(false, "The round was cancelled.");
 
-        if (Settings.AutoFixAgent == AutoFixAgent.None)
+        if (string.IsNullOrWhiteSpace(Settings.AutoFixAgentId))
             return new AutoFixOutcome(false, "Auto-fix is off.");
 
-        var failed = enabled.Where(item =>
-            item.Status == DownloadingStatus.Failed && (!timeoutsOnly || item.DownloadTimedOut)
-        ).ToList();
+        var failed = enabled
+            .Where(item =>
+                item.Status == DownloadingStatus.Failed
+                && (!timeoutsOnly || item.DownloadTimedOut)
+            )
+            .ToList();
         if (failed.Count == 0)
             return new AutoFixOutcome(false, "Nothing failed.");
 
@@ -149,11 +188,11 @@ public static class AutoFixService
             return new AutoFixOutcome(false, message);
         }
 
-        return Launch(
+        return await LaunchAsync(
             trigger,
             failed.Where(item => names.Contains(item.Name)).Select(ToFailure).ToList(),
-            Settings.AutoFixAgent,
-            promptOverride
+            providerIdOverride: null,
+            promptOverride: promptOverride
         );
     }
 
@@ -168,18 +207,24 @@ public static class AutoFixService
                 or DownloadingStatus.HasUpdate;
 
     /// <summary>
-    /// Starts an agent on <paramref name="failures"/>. <paramref name="promptOverride"/>
-    /// replaces the brief, which lets the debug tools exercise the launch path
-    /// without an agent going off to change and push anything.
+    /// Starts an agent on <paramref name="failures"/>, automatically falling back across
+    /// <see cref="AppSettings.AutoFixFallbackAgents"/> when the preferred provider is unavailable
+    /// or fails to launch.
     /// </summary>
-    public static AutoFixOutcome Launch(
+    public static async Task<AutoFixOutcome> LaunchAsync(
         string trigger,
         IReadOnlyList<AutoFixFailure> failures,
-        AutoFixAgent agent,
-        string? promptOverride = null
+        string? providerIdOverride = null,
+        string? promptOverride = null,
+        string? modelOverride = null,
+        string? effortOverride = null,
+        bool allowFallback = true
     )
     {
-        if (agent == AutoFixAgent.None)
+        var primaryId = string.IsNullOrWhiteSpace(providerIdOverride)
+            ? Settings.AutoFixAgentId
+            : AgentCatalogService.NormalizeProviderId(providerIdOverride);
+        if (string.IsNullOrWhiteSpace(primaryId))
             return new AutoFixOutcome(false, "No agent selected.");
 
         if (IsBusy(out var busy))
@@ -189,18 +234,138 @@ public static class AutoFixService
         if (repository is null)
             return Refuse($"Not starting an agent: {repositoryProblem}");
 
+        AgentCatalogService.RefreshIfChanged();
+
+        var candidates = allowFallback
+            ? AutoFixPlanner.BuildCandidateChain(primaryId, Settings.AutoFixFallbackAgents)
+            : [primaryId];
+        if (candidates.Count == 0)
+            return new AutoFixOutcome(false, "No agent selected.");
+
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var promptPath = Path.Join(SessionFolder, $"{stamp}-prompt.md");
         var logPath = Path.Join(SessionFolder, $"{stamp}-agent.log");
 
+        string prompt;
         try
         {
             Directory.CreateDirectory(SessionFolder);
             PruneOldSessions();
-            var prompt = promptOverride ?? AutoFixPlanner.BuildPrompt(BuildContext(trigger, failures, repository));
+            prompt =
+                promptOverride
+                ?? AutoFixPlanner.BuildPrompt(BuildContext(trigger, failures, repository));
             File.WriteAllText(promptPath, prompt, new UTF8Encoding(false));
+        }
+        catch (Exception ex)
+        {
+            Log.ZLogError(ex, $"Failed to prepare auto-fix prompt");
+            return new AutoFixOutcome(false, $"Failed to prepare auto-fix prompt: {ex.Message}");
+        }
 
-            var command = AutoFixPlanner.BuildAgentCommand(agent, promptPath, repository);
+        var tried = new List<string>();
+        var skippedReasons = new List<string>();
+
+        foreach (var candidateId in candidates)
+        {
+            tried.Add(candidateId);
+            var plan = AgentCatalogService.ResolveAutoFixPlan(candidateId);
+            if (plan.Kind == AgentExecutionKind.Unavailable)
+            {
+                var reason = plan.UnavailableReason ?? $"{plan.DisplayName} is unavailable";
+                skippedReasons.Add($"{candidateId}: {reason}");
+                Log.ZLogWarning($"Auto-fix provider '{candidateId}' unavailable: {reason}");
+                continue;
+            }
+
+            var isPrimary = candidateId.Equals(primaryId, StringComparison.OrdinalIgnoreCase);
+            var (model, effort) = ResolveModelAndEffort(
+                plan.ProviderId,
+                isPrimary ? modelOverride : null,
+                isPrimary ? effortOverride : null
+            );
+
+            if (plan.Kind is AgentExecutionKind.BuiltInCli or AgentExecutionKind.CustomCli)
+            {
+                var cliOutcome = TryStartCliSession(
+                    plan,
+                    trigger,
+                    failures,
+                    repository,
+                    promptPath,
+                    logPath,
+                    model,
+                    effort,
+                    tried,
+                    out var cliError
+                );
+                if (cliOutcome is not null)
+                    return cliOutcome;
+
+                skippedReasons.Add($"{candidateId}: {cliError}");
+                continue;
+            }
+
+            if (plan.Kind is AgentExecutionKind.Acp or AgentExecutionKind.Api)
+            {
+                var sessionOutcome = await TryStartInProcessSessionAsync(
+                    plan,
+                    trigger,
+                    failures,
+                    repository,
+                    promptPath,
+                    logPath,
+                    prompt,
+                    model,
+                    effort,
+                    tried
+                );
+                if (sessionOutcome.Outcome is not null)
+                    return sessionOutcome.Outcome;
+
+                skippedReasons.Add($"{candidateId}: {sessionOutcome.Error}");
+            }
+        }
+
+        var failureMessage =
+            skippedReasons.Count > 0
+                ? $"No available auto-fix agent could be started ({string.Join("; ", skippedReasons)})."
+                : "No available auto-fix agent could be started.";
+        return Refuse(failureMessage);
+    }
+
+    private static (string? Model, string? Effort) ResolveModelAndEffort(
+        string providerId,
+        string? modelOverride,
+        string? effortOverride
+    )
+    {
+        var configured = Settings.GetAutoFixModelChoice(providerId);
+        var model = !string.IsNullOrWhiteSpace(modelOverride)
+            ? modelOverride.Trim()
+            : configured?.Model;
+        var effort = !string.IsNullOrWhiteSpace(effortOverride)
+            ? effortOverride.Trim()
+            : configured?.Effort;
+        return (model, effort);
+    }
+
+    private static AutoFixOutcome? TryStartCliSession(
+        AutoFixAgentPlan plan,
+        string trigger,
+        IReadOnlyList<AutoFixFailure> failures,
+        string repository,
+        string promptPath,
+        string logPath,
+        string? model,
+        string? effort,
+        IReadOnlyList<string> tried,
+        out string error
+    )
+    {
+        error = "";
+        try
+        {
+            var command = AutoFixPlanner.BuildCliCommand(plan, promptPath, repository, model, effort);
             var startInfo = new ProcessStartInfo
             {
                 FileName = "cmd.exe",
@@ -216,16 +381,25 @@ public static class AutoFixService
             // an Antigravity host passes session/profile variables that would hijack a
             // child agy process.
             StripInheritedAgentVariables(startInfo.Environment);
+            foreach (var (key, value) in plan.Environment)
+                startInfo.Environment[key] = value;
 
-            var process = Process.Start(startInfo)
+            var process =
+                Process.Start(startInfo)
                 ?? throw new InvalidOperationException("cmd.exe did not start");
 
             var session = new Session
             {
+                SessionId = Guid.NewGuid().ToString("N"),
+                ExecutionMode = "cli",
                 ProcessId = process.Id,
                 ProcessStartTime = process.StartTime,
                 LaunchedAt = DateTime.Now,
-                Agent = agent,
+                AgentId = plan.ProviderId,
+                AgentName = plan.DisplayName,
+                Model = model,
+                Effort = effort,
+                TriedAgents = [.. tried],
                 Trigger = trigger,
                 Items = failures.Select(failure => failure.Name).ToList(),
                 PromptPath = promptPath,
@@ -243,8 +417,9 @@ public static class AutoFixService
 
             WatchExit(process, session);
 
+            var fallbackNote = tried.Count > 1 ? $" (fallback after {string.Join(" -> ", tried.Take(tried.Count - 1))})" : "";
             var message =
-                $"Started {AutoFixPlanner.DisplayName(agent)} (pid {process.Id}) on "
+                $"Started {session.DisplayLabel} (pid {process.Id}){fallbackNote} on "
                 + $"{failures.Count} failed item(s) from the {trigger}: {string.Join(", ", session.Items)}. "
                 + $"Transcript: {logPath}";
             Log.ZLogInformation($"{message}");
@@ -252,8 +427,239 @@ public static class AutoFixService
         }
         catch (Exception ex)
         {
-            Log.ZLogError(ex, $"Failed to start {AutoFixPlanner.DisplayName(agent)}");
-            return new AutoFixOutcome(false, $"Failed to start the agent: {ex.Message}");
+            error = ex.Message;
+            Log.ZLogWarning(ex, $"Failed to start CLI auto-fix provider '{plan.ProviderId}'");
+            return null;
+        }
+    }
+
+    private static async Task<(AutoFixOutcome? Outcome, string Error)> TryStartInProcessSessionAsync(
+        AutoFixAgentPlan plan,
+        string trigger,
+        IReadOnlyList<AutoFixFailure> failures,
+        string repository,
+        string promptPath,
+        string logPath,
+        string prompt,
+        string? model,
+        string? effort,
+        IReadOnlyList<string> tried
+    )
+    {
+        var launchMode = plan.Kind == AgentExecutionKind.Acp
+            ? AgentLaunchMode.Acp
+            : AgentLaunchMode.Api;
+        var modeLabel = plan.Kind == AgentExecutionKind.Acp ? "acp" : "api";
+
+        AgentLaunchResult launch;
+        try
+        {
+            using var openCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var request = new AgentLaunchRequest(
+                plan.ProviderId,
+                launchMode,
+                repository,
+                McpServer: AgentCatalogService.BuildDebugMcpServer(repository)
+            );
+            launch = await AgentCatalogService.GetRuntime().OpenAsync(request, openCts.Token);
+        }
+        catch (Exception ex)
+        {
+            Log.ZLogWarning(ex, $"Failed to open JeekTools {modeLabel} session for '{plan.ProviderId}'");
+            return (null, ex.Message);
+        }
+
+        if (launch.Status != AgentLaunchStatus.AcpCreated || launch.AcpSession is not { } acpSession)
+        {
+            var reason = launch.Message ?? $"Failed to open {plan.DisplayName} ({launch.Status})";
+            Log.ZLogWarning($"Could not start {modeLabel} auto-fix provider '{plan.ProviderId}': {reason}");
+            return (null, reason);
+        }
+
+        var sessionId = Guid.NewGuid().ToString("N");
+        var session = new Session
+        {
+            SessionId = sessionId,
+            ExecutionMode = modeLabel,
+            ProcessId = Environment.ProcessId,
+            ProcessStartTime = Process.GetCurrentProcess().StartTime,
+            LaunchedAt = DateTime.Now,
+            AgentId = plan.ProviderId,
+            AgentName = plan.DisplayName,
+            Model = model,
+            Effort = effort,
+            TriedAgents = [.. tried],
+            Trigger = trigger,
+            Items = failures.Select(failure => failure.Name).ToList(),
+            PromptPath = promptPath,
+            LogPath = logPath,
+        };
+
+        var timeoutCts = new CancellationTokenSource(SessionTimeout);
+        lock (Sync)
+        {
+            _activeInProcessSessionId = sessionId;
+            _activeInProcessSession = acpSession;
+            _activeInProcessCts = timeoutCts;
+
+            var state = LoadState();
+            state.Session = session;
+            foreach (var name in session.Items)
+                state.HandedOff[name] = session.LaunchedAt;
+            SaveState(state);
+        }
+
+        _ = Task.Run(() => RunInProcessSessionAsync(session, acpSession, prompt, model, effort, timeoutCts));
+
+        var fallbackNote = tried.Count > 1 ? $" (fallback after {string.Join(" -> ", tried.Take(tried.Count - 1))})" : "";
+        var message =
+            $"Started {session.DisplayLabel}{fallbackNote} on "
+            + $"{failures.Count} failed item(s) from the {trigger}: {string.Join(", ", session.Items)}. "
+            + $"Transcript: {logPath}";
+        Log.ZLogInformation($"{message}");
+        return (new AutoFixOutcome(true, message), "");
+    }
+
+    private static async Task RunInProcessSessionAsync(
+        Session session,
+        IAgentAcpSession acpSession,
+        string prompt,
+        string? model,
+        string? effort,
+        CancellationTokenSource cts
+    )
+    {
+        var logGate = new object();
+        var loggedOffsets = new Dictionary<string, int>(StringComparer.Ordinal);
+        var loggedTools = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        void AppendTranscript(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
+            lock (logGate)
+            {
+                try
+                {
+                    File.AppendAllText(session.LogPath, text, new UTF8Encoding(false));
+                }
+                catch (Exception ex)
+                {
+                    Log.ZLogDebug(ex, $"Could not append auto-fix transcript {session.LogPath}");
+                }
+            }
+        }
+
+        void OnSnapshot(AcpSessionSnapshot snapshot)
+        {
+            var chunk = new StringBuilder();
+            lock (logGate)
+            {
+                foreach (var item in snapshot.Items)
+                {
+                    if (item.Kind == AcpTimelineItemKind.UserMessage)
+                        continue;
+
+                    if (item.Kind == AcpTimelineItemKind.ToolCall)
+                    {
+                        var summary = $"{item.Title}:{item.ToolStatus}:{item.IsError}";
+                        if (!loggedTools.TryGetValue(item.Id, out var prev) || prev != summary)
+                        {
+                            loggedTools[item.Id] = summary;
+                            chunk.AppendLine($"[Tool {item.ToolStatus ?? "call"}] {item.Title ?? item.Id}");
+                        }
+                        continue;
+                    }
+
+                    var text = item.Text ?? "";
+                    loggedOffsets.TryGetValue(item.Id, out var offset);
+                    if (text.Length > offset)
+                    {
+                        if (offset == 0 && item.Kind == AcpTimelineItemKind.Thought)
+                            chunk.Append("[Thought] ");
+                        else if (offset == 0 && item.Kind == AcpTimelineItemKind.SystemNotice)
+                            chunk.Append("[System] ");
+                        chunk.Append(text[offset..]);
+                        loggedOffsets[item.Id] = text.Length;
+                    }
+                }
+            }
+
+            if (chunk.Length > 0)
+                AppendTranscript(chunk.ToString());
+        }
+
+        AppendTranscript(
+            $"[SoftwareCrawler] {DateTime.Now:yyyy-MM-dd HH:mm:ss} Starting {session.DisplayLabel}\n"
+        );
+
+        try
+        {
+            acpSession.AutoApproveAll = true;
+            acpSession.StateChanged += OnSnapshot;
+
+            await AgentModelCatalog.ApplySessionModelAsync(acpSession, model, effort, cts.Token);
+            var turn = await acpSession.SendPromptAsync(
+                [AcpPromptContent.FromText(prompt)],
+                cts.Token
+            );
+
+            AppendTranscript(
+                $"\n[SoftwareCrawler] {DateTime.Now:yyyy-MM-dd HH:mm:ss} Finished (stopReason={turn.StopReason}"
+                    + (string.IsNullOrWhiteSpace(turn.ErrorMessage) ? "" : $", error={turn.ErrorMessage}")
+                    + ")\n"
+            );
+            Log.ZLogInformation(
+                $"{session.DisplayLabel} finished (stopReason={turn.StopReason}); transcript: {session.LogPath}"
+            );
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                await acpSession.CancelTurnAsync();
+            }
+            catch
+            {
+                // Best effort cancellation.
+            }
+
+            AppendTranscript(
+                $"\n[SoftwareCrawler] {DateTime.Now:yyyy-MM-dd HH:mm:ss} Session cancelled or timed out.\n"
+            );
+            Log.ZLogInformation($"{session.DisplayLabel} was cancelled or timed out; transcript: {session.LogPath}");
+        }
+        catch (Exception ex)
+        {
+            AppendTranscript(
+                $"\n[SoftwareCrawler] {DateTime.Now:yyyy-MM-dd HH:mm:ss} Error: {ex.Message}\n"
+            );
+            Log.ZLogWarning(ex, $"{session.DisplayLabel} failed");
+        }
+        finally
+        {
+            acpSession.StateChanged -= OnSnapshot;
+            try
+            {
+                await acpSession.DisposeAsync();
+            }
+            catch
+            {
+                // Ignore dispose errors.
+            }
+
+            lock (Sync)
+            {
+                if (_activeInProcessSessionId == session.SessionId)
+                {
+                    _activeInProcessSessionId = null;
+                    _activeInProcessSession = null;
+                    _activeInProcessCts = null;
+                }
+            }
+
+            cts.Dispose();
+            EndSession(session.SessionId, session.ProcessId);
         }
     }
 
@@ -323,7 +729,7 @@ public static class AutoFixService
         return new AutoFixOutcome(false, message);
     }
 
-    /// <summary>Reports the end of a session this instance started itself.</summary>
+    /// <summary>Reports the end of a CLI session this instance started itself.</summary>
     private static void WatchExit(Process process, Session session)
     {
         process.EnableRaisingEvents = true;
@@ -340,19 +746,26 @@ public static class AutoFixService
             }
 
             Log.ZLogInformation(
-                $"{AutoFixPlanner.DisplayName(session.Agent)} (pid {session.ProcessId}) finished with exit code {exitCode}; transcript: {session.LogPath}"
+                $"{session.DisplayLabel} (pid {session.ProcessId}) finished with exit code {exitCode}; transcript: {session.LogPath}"
             );
-            EndSession(session.ProcessId);
+            EndSession(session.SessionId, session.ProcessId);
             process.Dispose();
         };
     }
 
-    private static void EndSession(int processId)
+    private static void EndSession(string? sessionId, int processId)
     {
         lock (Sync)
         {
             var state = LoadState();
-            if (state.Session?.ProcessId != processId)
+            if (state.Session is null)
+                return;
+
+            var matches = !string.IsNullOrWhiteSpace(sessionId)
+                && !string.IsNullOrWhiteSpace(state.Session.SessionId)
+                    ? string.Equals(state.Session.SessionId, sessionId, StringComparison.Ordinal)
+                    : state.Session.ProcessId == processId;
+            if (!matches)
                 return;
 
             state.LastSession = state.Session;
@@ -379,24 +792,25 @@ public static class AutoFixService
         if (!IsAlive(session))
         {
             Log.ZLogInformation(
-                $"{AutoFixPlanner.DisplayName(session.Agent)} (pid {session.ProcessId}) is no longer running; transcript: {session.LogPath}"
+                $"{session.DisplayLabel} (pid {session.ProcessId}) is no longer running; transcript: {session.LogPath}"
             );
-            EndSession(session.ProcessId);
+            EndSession(session.SessionId, session.ProcessId);
             return false;
         }
 
-        if (DateTime.Now - session.LaunchedAt > SessionTimeout)
+        var timeout = SessionTimeout;
+        if (DateTime.Now - session.LaunchedAt > timeout)
         {
             Log.ZLogWarning(
-                $"{AutoFixPlanner.DisplayName(session.Agent)} (pid {session.ProcessId}) has run past {SessionTimeout.TotalHours:0} hours; stopping it"
+                $"{session.DisplayLabel} (pid {session.ProcessId}) has run past {timeout.TotalMinutes:0} minutes; stopping it"
             );
-            KillSession(session);
-            EndSession(session.ProcessId);
+            StopSession(session);
+            EndSession(session.SessionId, session.ProcessId);
             return false;
         }
 
         reason =
-            $"{AutoFixPlanner.DisplayName(session.Agent)} has been fixing "
+            $"{session.DisplayLabel} has been fixing "
             + $"{string.Join(", ", session.Items)} since {session.LaunchedAt:HH:mm}";
         return true;
     }
@@ -411,10 +825,49 @@ public static class AutoFixService
         if (session is null || !IsAlive(session))
             return false;
 
-        KillSession(session);
-        EndSession(session.ProcessId);
-        Log.ZLogInformation($"Stopped {AutoFixPlanner.DisplayName(session.Agent)} (pid {session.ProcessId})");
+        StopSession(session);
+        EndSession(session.SessionId, session.ProcessId);
+        Log.ZLogInformation($"Stopped {session.DisplayLabel} (pid {session.ProcessId})");
         return true;
+    }
+
+    /// <summary>
+    /// Cancels any in-process ACP/API session when the app exits. Detached CLI sessions
+    /// are intentionally left running so they can rebuild and restart the app.
+    /// </summary>
+    public static void Shutdown()
+    {
+        CancellationTokenSource? cts;
+        IAgentAcpSession? session;
+        lock (Sync)
+        {
+            cts = _activeInProcessCts;
+            session = _activeInProcessSession;
+            _activeInProcessSessionId = null;
+            _activeInProcessSession = null;
+            _activeInProcessCts = null;
+        }
+
+        try
+        {
+            cts?.Cancel();
+        }
+        catch
+        {
+            // Ignore shutdown cancel errors.
+        }
+
+        if (session is not null)
+        {
+            try
+            {
+                session.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+                // Ignore shutdown dispose errors.
+            }
+        }
     }
 
     /// <summary>Clears every item's cooldown. For the debug tools.</summary>
@@ -502,8 +955,43 @@ public static class AutoFixService
     /// <summary>What the debug tools report.</summary>
     public static string DescribeStatus()
     {
+        AgentCatalogService.RefreshIfChanged();
+
         var sb = new StringBuilder();
-        sb.AppendLine($"Agent: {AutoFixPlanner.DisplayName(Settings.AutoFixAgent)}");
+        var primaryId = Settings.AutoFixAgentId;
+        if (string.IsNullOrWhiteSpace(primaryId))
+        {
+            sb.AppendLine("Agent: Off");
+        }
+        else
+        {
+            var plan = AgentCatalogService.ResolveAutoFixPlan(primaryId);
+            var choice = Settings.GetAutoFixModelChoice(primaryId);
+            sb.Append($"Agent: {plan.DisplayName} ({plan.ProviderId}) [{plan.Kind}]");
+            if (!string.IsNullOrWhiteSpace(choice?.Model))
+                sb.Append($", model={choice.Model}");
+            if (!string.IsNullOrWhiteSpace(choice?.Effort))
+                sb.Append($", effort={choice.Effort}");
+            if (plan.Kind == AgentExecutionKind.Unavailable && !string.IsNullOrWhiteSpace(plan.UnavailableReason))
+                sb.Append($" — unavailable: {plan.UnavailableReason}");
+            sb.AppendLine();
+        }
+
+        sb.AppendLine(
+            "Fallback agents: "
+                + (
+                    Settings.AutoFixFallbackAgents.Count == 0
+                        ? "(none)"
+                        : string.Join(
+                            " -> ",
+                            Settings.AutoFixFallbackAgents.Select(id =>
+                                $"{AgentCatalogService.DisplayName(id)} ({id})"
+                            )
+                        )
+                )
+        );
+        sb.AppendLine($"Shared agents dir: {AgentCatalogService.SharedDirectory}");
+        sb.AppendLine($"Catalog: {AgentCatalogService.SummaryText()}");
 
         var repository = ResolveRepository(out var problem);
         sb.AppendLine($"Repository: {repository ?? $"(unusable: {problem})"}");
@@ -512,7 +1000,7 @@ public static class AutoFixService
         sb.AppendLine($"Session folder: {SessionFolder}");
         sb.AppendLine($"State file: {StatePath}");
         sb.AppendLine(
-            $"Cooldown: {AutoFixPlanner.HandOffCooldown.TotalHours:0} h, session timeout: {SessionTimeout.TotalHours:0} h"
+            $"Cooldown: {AutoFixPlanner.HandOffCooldown.TotalHours:0} h, session timeout: {SessionTimeout.TotalMinutes:0} min"
         );
 
         sb.AppendLine($"Busy: {(IsBusy(out var reason) ? reason : "no")}");
@@ -542,9 +1030,11 @@ public static class AutoFixService
             }
 
             sb.AppendLine(
-                $"{title}: {AutoFixPlanner.DisplayName(session.Agent)}, pid {session.ProcessId}, "
+                $"{title}: {session.DisplayLabel}, pid {session.ProcessId}, "
                     + $"launched {session.LaunchedAt:yyyy-MM-dd HH:mm:ss} by the {session.Trigger}"
             );
+            if (session.TriedAgents.Count > 1)
+                sb.AppendLine($"  Tried: {string.Join(" -> ", session.TriedAgents)}");
             sb.AppendLine($"  Items: {string.Join(", ", session.Items)}");
             sb.AppendLine($"  Prompt: {session.PromptPath}");
             sb.AppendLine($"  Transcript: {session.LogPath}");
@@ -584,6 +1074,13 @@ public static class AutoFixService
 
     private static bool IsAlive(Session session)
     {
+        if (session.IsInProcess)
+        {
+            lock (Sync)
+                return !string.IsNullOrEmpty(session.SessionId)
+                    && string.Equals(_activeInProcessSessionId, session.SessionId, StringComparison.Ordinal);
+        }
+
         try
         {
             using var process = Process.GetProcessById(session.ProcessId);
@@ -597,12 +1094,36 @@ public static class AutoFixService
         }
     }
 
+    private static void StopSession(Session session)
+    {
+        if (session.IsInProcess)
+        {
+            CancellationTokenSource? cts;
+            lock (Sync)
+                cts = string.Equals(_activeInProcessSessionId, session.SessionId, StringComparison.Ordinal)
+                    ? _activeInProcessCts
+                    : null;
+
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (Exception ex)
+            {
+                Log.ZLogWarning(ex, $"Failed to cancel in-process agent session ({session.SessionId})");
+            }
+            return;
+        }
+
+        KillCliSession(session);
+    }
+
     /// <summary>
-    /// Kills the session's process tree, except any client in it. The agent starts
+    /// Kills the CLI session's process tree, except any client in it. The agent starts
     /// the client it tests — and the one asking may be that very client — so
     /// Process.Kill(entireProcessTree) would take the app down with the agent.
     /// </summary>
-    private static void KillSession(Session session)
+    private static void KillCliSession(Session session)
     {
         try
         {
@@ -652,10 +1173,7 @@ public static class AutoFixService
         {
             Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
             var tempPath = StatePath + ".tmp";
-            File.WriteAllText(
-                tempPath,
-                JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true })
-            );
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(state, StateJsonOptions));
             File.Move(tempPath, StatePath, overwrite: true);
         }
         catch (Exception ex)

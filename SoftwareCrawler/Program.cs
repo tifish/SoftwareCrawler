@@ -92,6 +92,8 @@ static class Program
         // Older builds kept this machine's data in the roaming folder. Move it
         // before anything reads it, or an upgrade would start from empty.
         MachineDataMigration.Run();
+        if (SettingsStore.HasPendingMigration)
+            SettingsStore.SaveIfChanged();
         AutoUpdateService.CleanUp();
 
         // Pick up settings and list edits made outside the app. Both config
@@ -119,6 +121,7 @@ static class Program
         Application.Idle += ApplicationOnIdle;
         Application.Run(mainForm);
 
+        AutoFixService.Shutdown();
         DebugMcpServer.Stop();
         ConfigChangeMonitor.Stop();
         Log.ZLogInformation($"Program ends");

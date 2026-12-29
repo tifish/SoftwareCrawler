@@ -267,22 +267,32 @@ public static class DebugMcpContract
             ),
             Tool(
                 "auto_fix",
-                "Inspect and drive the coding agent (Claude Code, Codex, Grok Build TUI or Antigravity CLI, chosen in Settings) that "
-                    + "a failed scheduled round is handed to: it diagnoses and fixes the failures, pushes, and "
-                    + "restarts the client. status reports the setting, the repository it works in, the running "
-                    + "or last session with the tail of its transcript, and which items are on the 24-hour "
-                    + "cooldown. preview shows the command and the brief without starting anything. run starts "
-                    + "a session now, ignoring the cooldown; pass prompt to replace the brief, so the launch "
-                    + "path can be tested without an agent changing and pushing code. cancel stops the session, "
-                    + "forget clears the cooldowns. dispatch_timeouts hands off timed-out items using the "
-                    + "same cooldown and cancellation policy as a finished batch; prompt can replace its brief. "
-                    + "While a session runs, scheduled rounds stand down.",
+                "Inspect, configure, and drive the JeekTools AI agent (built-in CLI, T3 Code CLI/ACP, or shared "
+                    + "custom CLI/ACP/API provider) used for automatic failure repair. "
+                    + "status reports configured agent/model/effort/fallbacks/timeout, repository, active or last "
+                    + "session with transcript tail, and 24-hour cooldowns. "
+                    + "providers lists all discovered JeekTools providers with availability and mode. "
+                    + "models lists discovered models and reasoning efforts for an agent (pass refresh=true to probe ACP). "
+                    + "configure updates primary agent, model, effort, fallbacks, or timeout_minutes and saves settings. "
+                    + "preview shows the resolved execution plan/command and brief without launching. "
+                    + "run starts a session now (with automatic fallback unless allow_fallback=false); pass prompt to override brief. "
+                    + "cancel stops the running CLI or ACP/API session, forget clears cooldowns, dispatch_timeouts hands off timed-out items.",
                 new()
                 {
                     ["action"] = Prop(
                         "string",
-                        "status, preview, run, dispatch_timeouts, cancel or forget (default status).",
-                        ["status", "preview", "run", "dispatch_timeouts", "cancel", "forget"]
+                        "status, providers, models, configure, preview, run, dispatch_timeouts, cancel or forget (default status).",
+                        [
+                            "status",
+                            "providers",
+                            "models",
+                            "configure",
+                            "preview",
+                            "run",
+                            "dispatch_timeouts",
+                            "cancel",
+                            "forget",
+                        ]
                     ),
                     ["names"] = Prop(
                         "string",
@@ -290,7 +300,32 @@ public static class DebugMcpContract
                     ),
                     ["agent"] = Prop(
                         "string",
-                        "preview/run: ClaudeCode, Codex, GrokBuild or Antigravity instead of the configured agent."
+                        "providers/models/configure/preview/run: JeekTools provider ID (e.g. claude, codex, grok, antigravity, "
+                            + "codex_gamebuddy, nexus_agy, or custom ID; empty/off disables in configure)."
+                    ),
+                    ["model"] = Prop(
+                        "string",
+                        "configure/preview/run: model ID (empty or 'default' clears/uses provider default)."
+                    ),
+                    ["effort"] = Prop(
+                        "string",
+                        "configure/preview/run: reasoning/thinking effort (e.g. low, medium, high, xhigh; empty or 'default' clears)."
+                    ),
+                    ["fallbacks"] = Prop(
+                        "string",
+                        "configure: comma-separated fallback provider IDs in priority order (empty string clears fallbacks)."
+                    ),
+                    ["timeout_minutes"] = Prop(
+                        "integer",
+                        "configure: auto-fix session timeout in minutes (5-720)."
+                    ),
+                    ["allow_fallback"] = Prop(
+                        "boolean",
+                        "run: whether to fall back through configured fallback agents when unavailable (default true)."
+                    ),
+                    ["refresh"] = Prop(
+                        "boolean",
+                        "providers/models: force reload shared config and probe ACP models."
                     ),
                     ["prompt"] = Prop("string", "run/dispatch_timeouts: text that replaces the generated brief."),
                     ["lines"] = Prop("integer", "status: transcript lines to include, 0-500 (default 30)."),

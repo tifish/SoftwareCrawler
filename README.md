@@ -14,8 +14,8 @@ A **Windows desktop application that automatically crawls vendor download pages 
 - **On-Demand Browser Inspection & CLI**: Inspect the live crawling WebView2 window with **Show browser** / **Show DevTools**, toggle **Start with Windows** in Settings, or trigger one-shot runs via `SoftwareCrawler.exe --download-all --auto-close`.
 
 ### Automatic Failure Repair with AI Agents
-- **Optional Unattended Auto-Fix**: Pick Claude Code, Codex CLI, Grok Build TUI, or Antigravity CLI in Settings (**Fix failed rounds with**, off by default) to inspect logs and Debug MCP when a scheduled item fails, repair recipes or code, verify, commit/push, and restart the client.
-- **Built-in Safeguards**: 24-hour per-item cooldown (cleared on success), scheduled rounds paused up to 2 hours while an agent runs, and full session transcripts logged under `bin\Logs\AutoFix\`.
+- **Optional Unattended Auto-Fix**: Configure any `JeekTools.Agents` provider in **Settings → AI Agent** (built-in CLIs, T3 Code discovered custom CLI/ACP providers such as `Codex-GameBuddy` and `Nexus Antigravity`, or shared custom CLI/API/ACP providers in `%APPDATA%\JeekTools\Agents`, off by default), complete with dynamic model & reasoning-effort selection, fallback ordering, and configurable timeouts.
+- **Built-in Safeguards**: 24-hour per-item cooldown (cleared on success), scheduled rounds paused while an agent runs (configurable timeout, default 120 minutes), and full session transcripts logged under `bin\Logs\AutoFix\`.
 
 ### Clean Config Separation, Auto-Updates & Debug MCP
 - **Shared Recipes vs. Machine-Local State**: Ships crawl recipes in `Templates\Software.tab` (copied to `Config\Software.tab` on first release run and preserved across upgrades), while machine-specific toggles, download folders, and history stay in `%LOCALAPPDATA%\SoftwareCrawler\Config`. Switch between default, portable, and custom config directories in Settings.

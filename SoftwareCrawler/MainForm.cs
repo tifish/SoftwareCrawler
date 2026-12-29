@@ -524,7 +524,7 @@ public partial class MainForm : Form
                 succeeded = await DownloadBatch.RunAsync(batchItems, testOnly, retryCount, operation);
 
             if (!operation.StartsWith("Scheduled", StringComparison.Ordinal))
-                AutoFixService.OnTimeoutsFinished(batchItems, DownloadBatch.HasCancelled);
+                _ = AutoFixService.OnTimeoutsFinishedAsync(batchItems, DownloadBatch.HasCancelled);
             return succeeded;
         }
         finally

@@ -1,4 +1,6 @@
 global using static SoftwareCrawler.Services.SettingsSingletonContainer;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using JeekTools;
 using SoftwareCrawler.Models;
 
@@ -52,6 +54,10 @@ public class SettingsService
 
         JsonSettingsFile.TryLoad(MachineSettingsPath, out MachineAppSettings machineSettings);
         NormalizeMachineSettings(machineSettings);
+        var preMigrationMachine = JsonSettingsFile.Clone(machineSettings);
+        HasPendingMigration = TryMigrateLegacyMachineSettings(MachineSettingsPath, machineSettings);
+        if (HasPendingMigration)
+            NormalizeMachineSettings(machineSettings);
 
         RoamingSettingsPath = ResolveSettingsPath(
             Storage.ResolveEffectiveLocation(machineSettings.StorageLocation),
@@ -66,9 +72,13 @@ public class SettingsService
         // Baselines are cloned so they never share references with Settings:
         // changes must diff against them, and an aliased baseline would mutate
         // along and make every change look unchanged.
-        _baseMachineSettings = JsonSettingsFile.Clone(Settings.Machine);
+        _baseMachineSettings = HasPendingMigration
+            ? preMigrationMachine
+            : JsonSettingsFile.Clone(Settings.Machine);
         _baseRoamingSettings = JsonSettingsFile.Clone(Settings.Roaming);
-        _lastSavedMachineJson = JsonSettingsFile.Serialize(_baseMachineSettings);
+        _lastSavedMachineJson = HasPendingMigration
+            ? ""
+            : JsonSettingsFile.Serialize(_baseMachineSettings);
         _lastSavedRoamingPath = CurrentRoamingSettingsPath();
         _lastSavedRoamingJson = JsonSettingsFile.Serialize(_baseRoamingSettings);
     }
@@ -78,6 +88,9 @@ public class SettingsService
     public string RoamingSettingsPath { get; private set; }
 
     public AppSettings Settings { get; private set; }
+
+    /// <summary>True when a legacy machine settings key (such as <c>AutoFixAgent</c>) was migrated in memory.</summary>
+    public bool HasPendingMigration { get; private set; }
 
     public StorageLocation CurrentStorageLocation =>
         Storage.ResolveEffectiveLocation(Settings.StorageLocation);
@@ -111,7 +124,109 @@ public class SettingsService
         settings.Proxy = settings.Proxy.Trim();
         settings.ExternalJavascriptEditor = settings.ExternalJavascriptEditor.Trim();
         settings.DefaultDownloadDirectory = settings.DefaultDownloadDirectory.Trim();
+        settings.AutoFixAgentId = AgentCatalogService.NormalizeProviderId(settings.AutoFixAgentId);
+        settings.AutoFixFallbackAgents = NormalizeFallbackAgents(
+            settings.AutoFixFallbackAgents,
+            settings.AutoFixAgentId
+        );
+        settings.AutoFixAgentModels = NormalizeAgentModels(settings.AutoFixAgentModels);
+        settings.AutoFixTimeoutMinutes =
+            settings.AutoFixTimeoutMinutes <= 0
+                ? 120
+                : Math.Clamp(settings.AutoFixTimeoutMinutes, 5, 720);
         settings.AutoFixRepository = settings.AutoFixRepository.Trim();
+    }
+
+    internal static List<string> NormalizeFallbackAgents(
+        IEnumerable<string>? fallbacks,
+        string primaryAgentId
+    )
+    {
+        if (fallbacks is null)
+            return [];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(primaryAgentId))
+            seen.Add(primaryAgentId);
+
+        var result = new List<string>();
+        foreach (var raw in fallbacks)
+        {
+            var id = AgentCatalogService.NormalizeProviderId(raw);
+            if (id.Length > 0 && seen.Add(id))
+                result.Add(id);
+        }
+
+        return result;
+    }
+
+    internal static Dictionary<string, AgentModelChoice> NormalizeAgentModels(
+        IDictionary<string, AgentModelChoice>? models
+    )
+    {
+        var result = new Dictionary<string, AgentModelChoice>(StringComparer.OrdinalIgnoreCase);
+        if (models is null)
+            return result;
+
+        foreach (
+            var (rawId, choice) in models.OrderBy(
+                pair => pair.Key,
+                StringComparer.OrdinalIgnoreCase
+            )
+        )
+        {
+            var id = AgentCatalogService.NormalizeProviderId(rawId);
+            if (id.Length == 0 || choice is null)
+                continue;
+
+            var model = string.IsNullOrWhiteSpace(choice.Model) ? null : choice.Model.Trim();
+            var effort = string.IsNullOrWhiteSpace(choice.Effort) ? null : choice.Effort.Trim();
+            if (model is null && effort is null)
+                continue;
+
+            result[id] = new AgentModelChoice { Model = model, Effort = effort };
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Migrates the legacy <c>AutoFixAgent</c> enum property (<c>ClaudeCode</c>, <c>Codex</c>,
+    /// <c>GrokBuild</c>, <c>Antigravity</c>, <c>None</c>) to <see cref="MachineAppSettings.AutoFixAgentId"/>.
+    /// </summary>
+    internal static bool TryMigrateLegacyMachineSettings(
+        string path,
+        MachineAppSettings settings
+    )
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return false;
+
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject root)
+                return false;
+
+            if (!root.TryGetPropertyValue("AutoFixAgent", out var legacyNode))
+                return false;
+
+            if (string.IsNullOrWhiteSpace(settings.AutoFixAgentId) && legacyNode is JsonValue val)
+            {
+                string? raw = null;
+                if (val.TryGetValue<string>(out var str))
+                    raw = str;
+                else if (val.TryGetValue<int>(out var num))
+                    raw = num.ToString();
+
+                settings.AutoFixAgentId = AgentCatalogService.NormalizeProviderId(raw);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
     }
 
     private static void NormalizeRoamingSettings(RoamingAppSettings settings)
@@ -212,6 +327,7 @@ public class SettingsService
             {
                 _baseMachineSettings = JsonSettingsFile.Clone<MachineAppSettings>(mergedMachine);
                 _lastSavedMachineJson = JsonSettingsFile.Serialize(mergedMachine);
+                HasPendingMigration = false;
             }
         }
 

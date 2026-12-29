@@ -17,8 +17,8 @@
 - **可视化排查与命令行**：点击主界面 **Show browser** / **Show DevTools** 可随时查看抓取浏览器；左键单击托盘图标显示/隐藏主窗口，右键菜单退出；支持在设置中开启开机自启（唯一写入的注册表项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）；也支持命令行 `SoftwareCrawler.exe --download-all --auto-close` 单次执行。
 
 ### 失败自动修复（AI Agent）
-- **可选无人值守修复**：在设置窗口的 `Fix failed rounds with` 中可选择 Claude Code、Codex CLI、Grok Build TUI 或 Antigravity CLI（默认关闭）。定时轮次出现失败项时，后台拉起对应 Agent 读取日志并通过 Debug MCP 排查修复配方或代码、验证提交后通过 `bin\RestartClient.ps1` 重启客户端。
-- **安全护栏与留痕**：需要可用的 git 工作目录且对应 CLI 已登录并具备 push 权限（以无人值守全权限模式运行，开启前请确认接受）；同一项失败移交后 24 小时内不重复移交（成功即解除），Agent 运行期间暂停定时轮次（最长 2 小时），完整记录保存于 `bin\Logs\AutoFix\`。
+- **可选无人值守修复**：在设置窗口的 **AI Agent** 标签页中接入统一的 `JeekTools.Agents` 体系（默认关闭），支持选择内置 CLI、T3 Code 自动发现的自定义 CLI/ACP（如 `Codex-GameBuddy`、`Nexus Antigravity`）以及 `%APPDATA%\JeekTools\Agents` 共享目录中的自定义 CLI/API/ACP Provider，并支持动态加载模型与推理强度、配置自动回退顺序与超时时间、跨应用共享管理 Provider。
+- **安全护栏与留痕**：需要可用的 git 工作目录且对应 Agent 具备执行与 push 权限（无人值守全权限模式，开启前请确认接受）；同一项失败移交后 24 小时内不重复移交（成功即解除），Agent 运行期间暂停定时轮次（默认最长 120 分钟，可配置），完整记录保存于 `bin\Logs\AutoFix\`。
 
 ### 清晰的配置分层与双源自动更新
 - **配方与本机状态解耦**：随包发布的 `Templates\Software.tab` 仅含爬取规则，正式版首次运行时复制为 `Config\Software.tab` 并由用户持有（升级不覆盖）；启用状态、下载目录、历史记录等本机数据保存在 `%LOCALAPPDATA%\SoftwareCrawler\Config`，按软件名关联，支持在设置中切换默认 / 便携 / 自定义配置目录。

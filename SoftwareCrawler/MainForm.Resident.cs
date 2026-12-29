@@ -282,7 +282,7 @@ public partial class MainForm
 
         // Scheduled rounds only (the tray's "now" items and the debug tools run them
         // too); a batch started from the grid has someone watching it.
-        AutoFixService.OnRoundFinished(kind, items, DownloadBatch.HasCancelled);
+        _ = AutoFixService.OnRoundFinishedAsync(kind, items, DownloadBatch.HasCancelled);
     }
 
     private void RunScheduleNow(ScheduledRunKind kind)

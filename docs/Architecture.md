@@ -177,16 +177,17 @@ flowchart TD
 
 ### 5.2 失败轮次交给 agent：AutoFixService
 
-定时轮次跑完后 `MainForm.RunScheduledAsync` 调 `AutoFixService.OnRoundFinished`：成功的项清掉冷却，失败（`Status == Failed`）且 24 小时内没交过的项交给 `Settings.AutoFixAgent` 选的 CLI。取舍规则、各 CLI 的命令行和给 agent 的说明都在纯函数 `AutoFixPlanner` 里，由 `AutoFixPlannerTests` 覆盖。
+定时轮次跑完后 `MainForm.RunScheduledAsync` 调 `AutoFixService.OnRoundFinishedAsync`：成功的项清掉冷却，失败（`Status == Failed`）且 24 小时内没交过的项交给基于 `JeekTools.Agents` / `JeekTools.Agents.Windows` 的 `AgentCatalogService` 解析出的首选 Provider（`Settings.AutoFixAgentId`），不可用时按 `Settings.AutoFixFallbackAgents` 自动回退，并套用每个 Provider 独立的模型与推理强度（`Settings.AutoFixAgentModels`）及可配置超时（`Settings.AutoFixTimeoutMinutes`，默认 120 分钟）。Provider 来源统一合并内置 CLI、T3 Code 自动发现的自定义 CLI / ACP（如 `Codex-GameBuddy`、`Nexus Antigravity`）与共享配置目录 `%APPDATA%\JeekTools\Agents` 中的自定义 CLI / API / ACP，可通过设置中的「Manage Shared Providers...」（`AgentProvidersForm`）增删改管理。取舍规则、候选回退链、各 CLI 命令行和说明文本都在纯函数 `AutoFixPlanner` 里，由 `AutoFixPlannerTests` 覆盖。
 
-| Agent | 命令 | Debug MCP 怎么接上 |
+| 类型 / Agent | 执行方式 | Debug MCP 怎么接上 |
 | --- | --- | --- |
-| Claude Code | `claude -p --dangerously-skip-permissions --mcp-config <repo>\.mcp.json < prompt` | 显式传 `.mcp.json`：print 模式不会停下来问"要不要信任项目里的 server" |
-| Codex CLI | `codex exec --dangerously-bypass-approvals-and-sandbox -C <repo> -c "mcp_servers.sc-debug.command='…'" - < prompt` | Codex 只读自己的 `config.toml`，所以在命令行上临时注册 |
-| Grok Build TUI | `grok --always-approve --cwd <repo> --prompt-file prompt` | 自己会读项目的 `.mcp.json` |
-| Antigravity CLI | `agy --dangerously-skip-permissions --disable-slash-commands --add-dir <dir> -p "Read and follow the instructions in <prompt>."` | 自己会读项目的 `.agents/mcp_config.json` |
+| Claude CLI（含自定义实例） | `<exe> -p --dangerously-skip-permissions --mcp-config <repo>\.mcp.json [model/effort/extra] < prompt` | 显式传 `.mcp.json`：print 模式不会停下来问"要不要信任项目里的 server" |
+| Codex CLI（含 T3 Code `codex_gamebuddy` 等） | `<exe> exec --dangerously-bypass-approvals-and-sandbox -C <repo> -c "mcp_servers.sc-debug.command='…'" [model/effort/extra] - < prompt` | Codex 只读自己的 `config.toml`，所以在命令行上临时注册，并注入 Provider 环境变量（如 `CODEX_HOME`） |
+| Grok CLI | `<exe> --always-approve --cwd <repo> --prompt-file prompt [model/effort/extra]` | 自己会读项目的 `.mcp.json` |
+| Antigravity CLI | `<exe> --dangerously-skip-permissions --disable-slash-commands --add-dir <dir> [extra] -p "Read and follow the instructions in <prompt>."` | 自己会读项目的 `.agents/mcp_config.json` |
+| ACP / API Provider（如 `Nexus Antigravity`、自定义 ACP / OpenAI / Anthropic） | 通过 `JeekTools.Agents` 的 `AcpSession` / `ApiAgentSession` 进程内异步执行（`AutoApproveAll = true`，应用所选模型与推理强度） | 启动会话时自动挂载 `sc-debug` stdio MCP（`bin\SoftwareCrawlerMcp.exe`） |
 
-四者都是全权限无人值守——没人批准每一步，而且这趟活以 push 收尾。工作目录是设置里的 `AutoFixRepository`，留空则取本副本所在的 checkout（Debug 构建就是这种情况），不是 git checkout 就不启动。
+工作目录是设置里的 `AutoFixRepository`，留空则取本副本所在的 checkout（Debug 构建就是这种情况），不是 git checkout 就不启动。旧版 `AutoFixAgent` 枚举配置在启动时自动迁移为 `AutoFixAgentId`。
 
 **agent 必须活得过客户端**，这条决定了启动方式：它的测试回路要重建客户端，也就是杀掉启动它的那个实例，最后一步还要再重启一次。所以：
 

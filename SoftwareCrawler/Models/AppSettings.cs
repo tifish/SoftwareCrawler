@@ -12,17 +12,14 @@ public enum UpdateCheckFrequency
     Weekly,
 }
 
-/// <summary>
-/// Which coding agent CLI is handed the failures of an automatic download round
-/// (<see cref="SoftwareCrawler.Services.AutoFixService"/>). None turns it off.
-/// </summary>
-public enum AutoFixAgent
+/// <summary>Model and reasoning/thinking effort choice for a specific AI agent provider.</summary>
+public sealed class AgentModelChoice
 {
-    None,
-    ClaudeCode,
-    Codex,
-    GrokBuild,
-    Antigravity,
+    public string? Model { get; set; }
+    public string? Effort { get; set; }
+
+    [JsonIgnore]
+    public bool IsDefault => string.IsNullOrWhiteSpace(Model) && string.IsNullOrWhiteSpace(Effort);
 }
 
 /// <summary>
@@ -46,10 +43,30 @@ public class MachineAppSettings
     public bool RunAtStartup { get; set; }
 
     /// <summary>
-    /// The agent that fixes what an automatic round could not download. Machine-local:
-    /// which CLIs are installed and signed in is a fact about this computer.
+    /// Primary JeekTools agent provider ID that fixes what an automatic round could not download
+    /// (empty disables auto-fix). Machine-local: which CLIs and T3 Code providers exist is a fact
+    /// about this computer.
     /// </summary>
-    public AutoFixAgent AutoFixAgent { get; set; } = AutoFixAgent.None;
+    public string AutoFixAgentId { get; set; } = "";
+
+    /// <summary>
+    /// Per-provider model and reasoning/thinking effort choices for auto-fix.
+    /// Missing or empty entries use the provider's own default.
+    /// </summary>
+    public Dictionary<string, AgentModelChoice> AutoFixAgentModels { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Ordered fallback provider IDs tried automatically when <see cref="AutoFixAgentId"/>
+    /// is unavailable at launch time.
+    /// </summary>
+    public List<string> AutoFixFallbackAgents { get; set; } = [];
+
+    /// <summary>
+    /// Maximum runtime in minutes for an auto-fix session before it is stopped and the
+    /// download scheduler resumes (default 120 minutes).
+    /// </summary>
+    public int AutoFixTimeoutMinutes { get; set; } = 120;
 
     /// <summary>
     /// The git checkout the agent works in. Empty means the checkout this copy was
@@ -146,15 +163,39 @@ public class AppSettings
         get => Machine.RunAtStartup;
         set => Machine.RunAtStartup = value;
     }
-    public AutoFixAgent AutoFixAgent
+    public string AutoFixAgentId
     {
-        get => Machine.AutoFixAgent;
-        set => Machine.AutoFixAgent = value;
+        get => Machine.AutoFixAgentId;
+        set => Machine.AutoFixAgentId = value;
+    }
+    public Dictionary<string, AgentModelChoice> AutoFixAgentModels
+    {
+        get => Machine.AutoFixAgentModels;
+        set => Machine.AutoFixAgentModels = value;
+    }
+    public List<string> AutoFixFallbackAgents
+    {
+        get => Machine.AutoFixFallbackAgents;
+        set => Machine.AutoFixFallbackAgents = value;
+    }
+    public int AutoFixTimeoutMinutes
+    {
+        get => Machine.AutoFixTimeoutMinutes;
+        set => Machine.AutoFixTimeoutMinutes = value;
     }
     public string AutoFixRepository
     {
         get => Machine.AutoFixRepository;
         set => Machine.AutoFixRepository = value;
+    }
+
+    public AgentModelChoice? GetAutoFixModelChoice(string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId))
+            return null;
+        return Machine.AutoFixAgentModels.TryGetValue(providerId.Trim(), out var choice)
+            ? choice
+            : null;
     }
 
     // Roaming
